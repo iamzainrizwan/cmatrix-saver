@@ -15,6 +15,11 @@ straight to main, no PRs or worktree branches left behind.
   sync to GNOME.
 - Keys that change the background apply to every monitor; `t` and `?` act on the primary monitor.
 
+- **Planned: desk mode** (`--desk [MONITOR]`, a persistent panel screen; design in
+  `~/vault/projects/ideas/2026-12-01-helm-second-monitor.md`). On idle the normal saver takes over the
+  desk monitor. Zain wants to make his own edits to the saver for that hand-off: ask what they are before
+  building it.
+
 ## Style
 
 - Red and grey, small green accents allowed. No emoji indicators: charging state is green `BAT n%` text.
