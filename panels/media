@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+# desk panel: what's playing over MPRIS (Spotify, browsers, mpv...): the
+# playing player, or failing that a paused one. Title, artist, album and a
+# progress bar that moves between fetches.
+#
+#   space / p  play / pause    l / n  next    h / b  previous
+import os, sys, time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from _panel import Panel, main, fit, hm, BRIGHT, RED, WHITE, GREY, DIM, FAINT  # noqa: E402
+
+import gi  # noqa: E402
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib  # noqa: E402
+
+PLAYER = "org.mpris.MediaPlayer2.Player"
+
+
+class Media(Panel):
+    EVERY = 2
+    TICK = 0.5
+
+    def __init__(self):
+        super().__init__()
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+
+    def get(self, name, prop, iface=PLAYER):
+        return self.bus.call_sync(name, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Get",
+                                  GLib.Variant("(ss)", (iface, prop)), None, 0, 500, None).unpack()[0]
+
+    def fetch(self):
+        names = self.bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                                   "ListNames", None, None, 0, -1, None).unpack()[0]
+        players = []
+        for name in sorted(n for n in names if n.startswith("org.mpris.MediaPlayer2.")):
+            try:
+                players.append((name, self.get(name, "PlaybackStatus")))
+            except Exception:
+                pass
+        pick = [p for p in players if p[1] == "Playing"] or [p for p in players if p[1] == "Paused"]
+        if not pick:
+            return None
+        name, status = pick[0]
+        meta = self.get(name, "Metadata")
+        try:
+            pos = self.get(name, "Position") / 1e6
+        except Exception:
+            pos = None
+        try:
+            who = self.get(name, "Identity", "org.mpris.MediaPlayer2")
+        except Exception:
+            who = name.split(".")[3]
+        return {"name": name, "status": status, "who": who.lower(),
+                "title": meta.get("xesam:title") or "",
+                "artist": ", ".join(meta.get("xesam:artist") or []),
+                "album": meta.get("xesam:album") or "",
+                "length": (meta.get("mpris:length") or 0) / 1e6, "pos": pos, "at": time.time()}
+
+    def draw(self):
+        d = self.data
+        if not d:
+            self.message("nothing playing" if not self.error else self.error, DIM)
+            self.hints("space play/pause  h prev  l next")
+            return
+        w = self.w - 2
+        playing = d["status"] == "Playing"
+        self.text(1, 0, fit(d["who"], w - 8), DIM)
+        state = "playing" if playing else "paused"
+        self.text(self.w - 1 - len(state), 0, state, RED if playing else DIM)
+        mid = max((self.h - 6) // 2, 1)
+        self.text(1, mid, fit(d["title"] or "(no title)", w), WHITE)
+        self.text(1, mid + 1, fit(d["artist"], w), GREY)
+        self.text(1, mid + 2, fit(d["album"], w), DIM)
+        if d["length"] and d["pos"] is not None:
+            pos = d["pos"] + (time.time() - d["at"] if playing else 0)
+            pos = min(pos, d["length"])
+            a, b = hm(pos, True), hm(d["length"], True)
+            bw = max(w - len(a) - len(b) - 2, 1)
+            x = self.text(1, mid + 4, a, GREY)
+            self.bar(x + 1, mid + 4, bw, pos / d["length"], BRIGHT if playing else DIM)
+            self.text(x + 2 + bw, mid + 4, b, DIM)
+        self.hints("space play/pause  h prev  l next")
+
+    def call(self, method):
+        if self.data:
+            self.bus.call_sync(self.data["name"], "/org/mpris/MediaPlayer2", PLAYER, method,
+                               None, None, 0, 1000, None)
+
+    def on_key(self, ch):
+        method = {" ": "PlayPause", "p": "PlayPause", "l": "Next", "n": "Next",
+                  "h": "Previous", "b": "Previous"}.get(ch)
+        if method:
+            self.later(self.call, method)
+
+
+if __name__ == "__main__":
+    main(Media)

@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+# desk panel: last, this and next week as a grid of days, like helm's Now
+# heatmap. Each day is its floor blocks (events aside): green when all are
+# ticked, a red that deepens with what's left on a past day with gaps,
+# grey for days still to come. Today is bracketed.
+import os, sys
+from datetime import date, timedelta
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from _panel import Panel, main, helm, fit, BRIGHT, RED, DARK, DEEP, WHITE, GREY, DIM, FAINT, GREEN, BLACK  # noqa: E402
+
+DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+class Week(Panel):
+    EVERY = 300
+
+    def fetch(self):
+        start = date.today() - timedelta(days=date.today().weekday() + 7)
+        week = helm("week", start.isoformat(), "--days", "21", "--json")
+        out = {}
+        for day in week.get("plan", []):
+            floor = [b for b in day["blocks"] if b.get("floor") and b.get("kind") != "event"
+                     and not b.get("superseded")]
+            out[day["date"]] = (sum(b["hours"] for b in floor if b.get("done")), sum(b["hours"] for b in floor))
+        return {"start": start, "days": out}
+
+    def draw(self):
+        if self.data is None:
+            self.message(self.error or "asking helm…", RED if self.error else DIM)
+            return
+        start, days = self.data["start"], self.data["days"]
+        today = date.today()
+        lw = 6
+        cw = max((self.w - lw - 1) // 7, 3)
+        ch = max(min((self.h - 2) // 3, 4), 1)
+        for i, d in enumerate(DAYS):
+            self.text(lw + i * cw + (cw - 1 - 3) // 2, 0, d, BRIGHT if i == today.weekday() else DIM)
+        for r, label in enumerate(["last", "this", "next"]):
+            y0 = 1 + r * ch
+            self.text(1, y0 + (ch - 1) // 2, label, GREY if r == 1 else DIM)
+            for c in range(7):
+                day = start + timedelta(days=r * 7 + c)
+                done, total = days.get(day.isoformat(), (0, 0))
+                if not total:
+                    bg, fg = BLACK, FAINT
+                elif day > today:
+                    bg, fg = "#141414", DIM
+                elif done >= total:
+                    bg, fg = "#123312", GREEN
+                else:
+                    left = 1 - done / total
+                    bg = DEEP if left > 0.66 else "#3a1010" if left > 0.33 else "#2a0c0c"
+                    fg = BRIGHT if day == today else WHITE
+                    if day == today:
+                        bg = "#1a0808"
+                x0 = lw + c * cw
+                for yy in range(ch):
+                    for xx in range(cw - 1):
+                        self.put(x0 + xx, y0 + yy, " ", None, bg)
+                label = f"{done:g}/{total:g}" if total else "·"
+                if len(label) > cw - 1 and total:
+                    label = f"{done:.0f}/{total:.0f}"
+                if len(label) > cw - 1 and total:
+                    label = f"{done:.0f}"
+                label = fit(label, cw - 1)
+                self.text(x0 + (cw - 1 - len(label)) // 2, y0 + (ch - 1) // 2, label, fg, bg)
+
+
+if __name__ == "__main__":
+    main(Week)

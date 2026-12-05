@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+# desk panel: cpu, memory, the hottest temperature sensor, battery and the
+# network (wifi name, traffic in and out), all from /proc and /sys. Bars go
+# bright red past 85%.
+import glob, os, subprocess, sys, time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from _panel import Panel, main, fit, BRIGHT, RED, WHITE, GREY, DIM, FAINT, GREEN  # noqa: E402
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def cpu_times():
+    v = list(map(int, read("/proc/stat").splitlines()[0].split()[1:]))
+    return sum(v), v[3] + v[4]
+
+
+def net_bytes():
+    rx = tx = 0
+    for line in read("/proc/net/dev").splitlines()[2:]:
+        name, data = line.split(":", 1)
+        if name.strip() == "lo":
+            continue
+        f = data.split()
+        rx, tx = rx + int(f[0]), tx + int(f[8])
+    return rx, tx
+
+
+def rate(b):
+    for unit in ("B", "K", "M", "G"):
+        if b < 1024:
+            return f"{b:.0f}{unit}/s" if unit == "B" else f"{b:.1f}{unit}/s"
+        b /= 1024
+    return f"{b:.1f}T/s"
+
+
+class System(Panel):
+    EVERY = 30  # wifi name; the rest is read every draw
+    TICK = 2.0
+
+    def __init__(self):
+        super().__init__()
+        self.cpu_prev = cpu_times()
+        self.net_prev = (net_bytes(), time.monotonic())
+        self.cpu = self.rx = self.tx = 0.0
+
+    def fetch(self):
+        try:
+            out = subprocess.run(["nmcli", "-t", "-f", "active,ssid", "dev", "wifi"],
+                                 capture_output=True, text=True, timeout=5).stdout
+            return next((l.split(":", 1)[1] for l in out.splitlines() if l.startswith("yes:")), "")
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+
+    def sample(self):
+        total, idle = cpu_times()
+        pt, pi = self.cpu_prev
+        if total > pt:
+            self.cpu = 1 - (idle - pi) / (total - pt)
+        self.cpu_prev = (total, idle)
+        (prx, ptx), pt = self.net_prev
+        (rx, tx), now = net_bytes(), time.monotonic()
+        if now > pt:
+            self.rx, self.tx = (rx - prx) / (now - pt), (tx - ptx) / (now - pt)
+        self.net_prev = ((rx, tx), now)
+
+    def row(self, y, label, frac, value):
+        self.text(1, y, f"{label:<5}", DIM)
+        bw = max(self.w - 8 - 10, 4)
+        self.bar(7, y, bw, frac, BRIGHT if frac > 0.85 else RED)
+        self.text(8 + bw, y, fit(value, self.w - 9 - bw), WHITE)
+
+    def draw(self):
+        self.sample()
+        y = 0
+        self.row(y, "cpu", self.cpu, f"{self.cpu * 100:3.0f}%")
+        y += 1
+        mem = dict(l.split(":", 1) for l in read("/proc/meminfo").splitlines())
+        total = int(mem["MemTotal"].split()[0])
+        avail = int(mem["MemAvailable"].split()[0])
+        self.row(y, "mem", 1 - avail / total, f"{(total - avail) / 1048576:.1f}G")
+        y += 1
+        temps = [int(t) / 1000 for t in (read(p) for p in glob.glob("/sys/class/thermal/thermal_zone*/temp")) if t]
+        if temps:
+            t = max(temps)
+            self.row(y, "temp", min(t / 100, 1), f"{t:.0f}°C")
+            y += 1
+        for b in sorted(glob.glob("/sys/class/power_supply/BAT*")):
+            pct, status = read(b + "/capacity"), read(b + "/status")
+            if pct:
+                charging = status in ("Charging", "Full", "Not charging")
+                self.text(1, y, "bat", DIM)
+                bw = max(self.w - 18, 4)
+                self.bar(7, y, bw, int(pct) / 100,
+                         GREEN if charging else BRIGHT if int(pct) <= 20 else RED)
+                self.text(8 + bw, y, f"{pct}%", GREEN if charging else WHITE)
+                y += 1
+                break
+        y += 1
+        if y < self.h:
+            x = self.text(1, y, "net  ", DIM)
+            x = self.text(x, y, fit(self.data or "wired / none", 18), GREY)
+        if y + 1 < self.h:
+            x = self.text(7, y + 1, "↓ " + rate(self.rx), WHITE)
+            self.text(x + 3, y + 1, "↑ " + rate(self.tx), GREY)
+        load = read("/proc/loadavg")
+        if load and y + 3 < self.h:
+            self.text(1, self.h - 1, "load " + " ".join(load.split()[:3]), FAINT)
+
+
+if __name__ == "__main__":
+    main(System)

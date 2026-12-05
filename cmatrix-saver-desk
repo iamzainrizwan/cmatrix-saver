@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+# What runs inside the desk's kitty window (`cmatrix-saver desk`): a grid of
+# panels under a throwaway tmux server, one panel per pane, laid out from
+# ~/.config/cmatrix-saver/desk.toml (or the default below).
+#
+#   cmatrix-saver-desk            build the grid and attach (kitty runs this)
+#   cmatrix-saver-desk relayout   fit the grid to the window again (tmux's
+#                                 client-resized hook calls it)
+#   cmatrix-saver-desk panels     list the panels there are
+#
+# desk.toml: rows from the top, each a height share and its cells left to
+# right. A cell is "panel" or "panel:width" (a width share); "a/b:30"
+# stacks a over b in one column, and "a*2/b" gives a twice b's height.
+#
+#   [[row]]
+#   height = 45
+#   cells = ["now:34", "countdown*2/media:26", "deadlines/uni:40"]
+#
+#   [panels.ambient]       # settings a panel reads for itself
+#   scene = "life"
+#
+# Panels are executables in panels/ next to this script, then
+# ~/.config/cmatrix-saver/panels/ (same name overrides). Each draws into its
+# pane; see panels/_panel.py. Keys while the desk has focus: tab / shift-tab
+# move between panels, esc hands focus back, M moves the desk to the next
+# monitor, ? lists the keys; everything else goes to the panel.
+import os, shutil, subprocess, sys, tomllib
+
+SELF = os.path.realpath(__file__)
+CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "cmatrix-saver")
+CONF = os.path.join(CONF_DIR, "desk.toml")
+SERVER = "cmatrix-saver-desk"
+SAVER = shutil.which("cmatrix-saver") or os.path.expanduser("~/.local/bin/cmatrix-saver")
+
+DEFAULT = [
+    {"height": 45, "cells": ["now:34", "countdown*3/media*2:26", "deadlines/uni:40"]},
+    {"height": 30, "cells": ["clock*3/calendar*2:26", "ambient:44", "week*3/leetcode*2:30"]},
+    {"height": 25, "cells": ["system:24", "git:24", "claude:28", "cava:24"]},
+]
+
+
+def rows():
+    try:
+        with open(CONF, "rb") as f:
+            got = tomllib.load(f).get("row")
+        if got:
+            return got
+    except (OSError, ValueError) as e:
+        if not isinstance(e, FileNotFoundError):
+            print(f"desk.toml: {e}; using the default layout", file=sys.stderr)
+    return DEFAULT
+
+
+def weighted(spec, sep):
+    name, _, w = spec.partition(sep)
+    return name.strip(), float(w) if w else 1.0
+
+
+def tree():
+    """("v", [(weight, child)...]) rows of ("h", ...) cells of ("v", ...)
+    stacks of panel names."""
+    out = []
+    for row in rows():
+        cells = []
+        for cell in row.get("cells", []):
+            stack, w = weighted(cell, ":")
+            names = [weighted(n, "*") for n in stack.split("/") if n.strip()]
+            child = names[0][0] if len(names) == 1 else ("v", [(wt, n) for n, wt in names])
+            cells.append((w, child))
+        out.append((float(row.get("height", 1)), ("h", cells)))
+    return ("v", out)
+
+
+def leaves(node):
+    if isinstance(node, str):
+        return [node]
+    return [leaf for _, child in node[1] for leaf in leaves(child)]
+
+
+def split(total, weights):
+    """total cells shared by weights, one cell of border between each."""
+    room = total - (len(weights) - 1)
+    s = sum(weights)
+    sizes = [max(int(room * w / s), 1) for w in weights]
+    sizes[-1] = max(room - sum(sizes[:-1]), 1)
+    return sizes
+
+
+def layout(node, w, h, x=0, y=0, ids=None):
+    """tmux's layout string body for node in a w x h box at (x, y)."""
+    if isinstance(node, str):
+        return f"{w}x{h},{x},{y},{next(ids)}"
+    kind, kids = node
+    if len(kids) == 1:
+        return layout(kids[0][1], w, h, x, y, ids)
+    sizes = split(w if kind == "h" else h, [k[0] for k in kids])
+    parts, at = [], (x if kind == "h" else y)
+    for size, (_, child) in zip(sizes, kids):
+        if kind == "h":
+            parts.append(layout(child, size, h, at, y, ids))
+        else:
+            parts.append(layout(child, w, size, x, at, ids))
+        at += size + 1
+    o, c = ("{", "}") if kind == "h" else ("[", "]")
+    return f"{w}x{h},{x},{y}{o}{','.join(parts)}{c}"
+
+
+def checksum(s):
+    csum = 0
+    for ch in s:
+        csum = ((csum >> 1) + ((csum & 1) << 15) + ord(ch)) & 0xFFFF
+    return f"{csum:04x}"
+
+
+def layout_string(w, h, pane_ids):
+    body = layout(tree(), w, h, ids=iter(pane_ids))
+    return f"{checksum(body)},{body}"
+
+
+def tmux(*args, check=True):
+    p = subprocess.run(["tmux", "-L", SERVER, *args], capture_output=True, text=True)
+    if check and p.returncode:
+        sys.exit(f"tmux {' '.join(args)}: {p.stderr.strip()}")
+    return p.stdout
+
+
+def panel_path(name):
+    found = None
+    for d in (os.path.join(os.path.dirname(SELF), "panels"), os.path.join(CONF_DIR, "panels")):
+        p = os.path.join(d, name)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            found = p
+    return found
+
+
+def panels():
+    names = set()
+    for d in (os.path.join(os.path.dirname(SELF), "panels"), os.path.join(CONF_DIR, "panels")):
+        if os.path.isdir(d):
+            names |= {f for f in os.listdir(d) if not f.startswith("_") and panel_path(f)}
+    return sorted(names)
+
+
+def panel_cmd(name):
+    path = panel_path(name)
+    if path:
+        # a panel that crashes starts again (its error stays up a moment)
+        # rather than closing its pane, which would break the grid
+        return f"while :; do {quote(path)}; sleep 3; done"
+    msg = f"no panel called {name}"
+    return f"printf '\\e[?25l\\e[2J\\e[38;2;204;34;34m %s\\e[0m' {quote(msg)}; exec sleep infinity"
+
+
+def quote(s):
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def pane_ids():
+    return [l for l in tmux("list-panes", "-t", "desk", "-F", "#{pane_id}").split() if l]
+
+
+def relayout():
+    size = tmux("display", "-p", "-t", "desk", "#{window_width} #{window_height}").split()
+    if len(size) != 2:
+        return
+    w, h = map(int, size)
+    ids = [p.lstrip("%") for p in pane_ids()]
+    if len(ids) == len(leaves(tree())):
+        tmux("select-layout", "-t", "desk", layout_string(w, h, ids), check=False)
+
+
+HELP = [("tab  s-tab", "next / previous panel"), ("esc", "hand focus back"),
+        ("M", "move to the next monitor"), ("?", "this list"),
+        ("", ""), ("now", "j/k pick  x tick"), ("countdown", "s start  +/-  b block  r reset"),
+        ("media", "space  h prev  l next"), ("leetcode", "o open next")]
+
+
+def help_():
+    print("\033[?25l")
+    for k, v in HELP:
+        print(f"  \033[1;38;2;204;34;34m{k:<11}\033[0m {v}" if k else "")
+    print("\n  \033[38;2;102;102;102many key closes this list\033[0m", end="", flush=True)
+    import termios, tty, select
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        select.select([sys.stdin], [], [], 20)
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def build():
+    names = leaves(tree())
+    tmux("kill-server", check=False)
+    # A big virtual window to split in (fourteen panes don't fit the small
+    # window kitty opens with); it shrinks to kitty's size on attach, and
+    # the client-resized hook lays the panels out for that size.
+    border_red = "#cc2222"
+    me = SELF  # no spaces: tmux parses the hook commands
+    tmux("-f", "/dev/null", "new-session", "-d", "-s", "desk", "-x", "400", "-y", "150", "sleep infinity")
+    opts = [
+        ("-s", "escape-time", "0"), ("-s", "focus-events", "on"),
+        ("-s", "default-terminal", "xterm-256color"), ("-as", "terminal-overrides", ",xterm-256color:RGB"),
+        ("-g", "prefix", "None"), ("-g", "mouse", "on"), ("-g", "status", "off"),
+        ("-g", "allow-rename", "off"), ("-g", "window-style", "bg=#000000"),
+        ("-g", "popup-style", "bg=#000000"), ("-g", "@focused", "0"),
+        ("-g", "pane-border-lines", "single"), ("-g", "pane-border-indicators", "off"),
+        ("-g", "pane-border-status", "top"),
+        ("-g", "pane-border-style", "fg=#222222,bg=#000000"),
+        ("-g", "pane-active-border-style", "#{?@focused,fg=" + border_red + ",fg=#222222},bg=#000000"),
+        ("-g", "pane-border-format",
+         "#{?#{&&:#{pane_active},#{@focused}},#[fg=#000000 bg=#cc2222 bold],#[fg=#882222]} #{pane_title} "),
+    ]
+    for scope, name, value in opts:
+        tmux("set", scope, name, value)
+    # the active pane's border only lights up while the desk has focus
+    tmux("set-hook", "-g", "client-focus-in", "set -g @focused 1")
+    tmux("set-hook", "-g", "client-focus-out", "set -g @focused 0")
+    tmux("set-hook", "-g", "client-resized", f'run-shell -b "{me} relayout"')
+    tmux("set-hook", "-g", "client-attached", f'run-shell -b "{me} relayout"')
+    binds = {
+        "Tab": ["select-pane", "-t", ":.+"],
+        "BTab": ["select-pane", "-t", ":.-"],
+        # setsid: `desk next` closes this very tmux server on its way
+        "Escape": ["run-shell", "-b", f"setsid -f {quote(SAVER)} desk unfocus"],
+        "M": ["run-shell", "-b", f"setsid -f {quote(SAVER)} desk next"],
+        "?": ["display-popup", "-E", "-w", "52", "-h", "15", "-b", "single", "-S", "fg=#444444",
+              "-s", "bg=#000000,fg=#e0e0e0", f"{me} help"],
+    }
+    for key, cmd in binds.items():
+        tmux("bind", "-n", key, *cmd)
+    # one placeholder pane per panel, each split off the biggest so far
+    for _ in names[1:]:
+        best = max((tuple(map(int, l.split())) for l in
+                    tmux("list-panes", "-t", "desk", "-F", "#{pane_width} #{pane_height} #{s/%//:pane_id}")
+                    .splitlines()), key=lambda p: p[0] * p[1])
+        direction = "-h" if best[0] > 2.5 * best[1] else "-v"
+        tmux("split-window", "-d", direction, "-t", f"%{best[2]}", "sleep infinity")
+    ids = pane_ids()
+    tmux("select-layout", "-t", "desk", layout_string(400, 150, [i.lstrip("%") for i in ids]))
+    # select-layout fills cells in pane order, so the nth pane is the nth panel
+    for pid, name in zip(pane_ids(), names):
+        tmux("respawn-pane", "-k", "-t", pid, panel_cmd(name))
+        tmux("select-pane", "-t", pid, "-T", name)
+    tmux("select-pane", "-t", pane_ids()[0])
+
+
+if __name__ == "__main__":
+    arg = sys.argv[1] if len(sys.argv) > 1 else ""
+    if arg == "relayout":
+        relayout()
+    elif arg == "panels":
+        print("\n".join(panels()))
+    elif arg == "help":
+        help_()
+    elif arg == "layout":  # debugging: the layout string for W H
+        print(layout_string(int(sys.argv[2]), int(sys.argv[3]), range(len(leaves(tree())))))
+    else:
+        build()
+        # kitty opens with a see-through background so its first, empty
+        # frames don't flash before the fade-in takes over; tmux paints its
+        # own black, and this makes the rest (the edges) opaque too
+        if os.environ.get("KITTY_LISTEN_ON"):
+            subprocess.run([os.environ.get("KITTEN", "kitten"), "@", "set-background-opacity", "1"],
+                           capture_output=True)
+        # exit-unattached only now: set before a client is on, it would end
+        # the server at once. It tears the panels down when kitty closes.
+        os.execvp("tmux", ["tmux", "-u", "-L", SERVER, "attach", "-t", "desk", ";",
+                           "set", "-s", "exit-unattached", "on"])

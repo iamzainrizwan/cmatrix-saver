@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+# desk panel: today's calendar events, from the same GNOME calendar store
+# as the calendar notice source (sources/calendar, whose reader this
+# borrows). Past events dim, the one on now or next in red.
+import importlib.machinery, importlib.util, os, sys
+from datetime import datetime, timedelta
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+from _panel import Panel, main, fit, BRIGHT, RED, WHITE, GREY, DIM, FAINT  # noqa: E402
+
+
+def calendar_source():
+    for d in (os.path.join(os.path.dirname(HERE), "sources"),
+              os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                           "cmatrix-saver", "sources")):
+        path = os.path.join(d, "calendar")
+        if os.path.exists(path):
+            loader = importlib.machinery.SourceFileLoader("calendar_source", path)
+            spec = importlib.util.spec_from_loader("calendar_source", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+            return mod
+    raise RuntimeError("no calendar source")
+
+
+class Calendar(Panel):
+    EVERY = 300
+
+    def __init__(self):
+        super().__init__()
+        self.src = None
+
+    def fetch(self):
+        self.src = self.src or calendar_source()
+        now = datetime.now().astimezone()
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        return self.src.events_today(start, start + timedelta(days=1))
+
+    def draw(self):
+        if self.data is None:
+            self.message(self.error or "reading calendar…", RED if self.error else DIM)
+            return
+        if not self.data:
+            self.message("nothing on the calendar today", DIM)
+            return
+        now = datetime.now().astimezone()
+        upcoming = [dt for dt, _ in self.data if dt > now]
+        nxt = upcoming[0] if upcoming else None
+        for y, (dt, summary) in enumerate(self.data[: self.h]):
+            past = dt <= now and dt != nxt
+            soon = dt == nxt
+            self.text(1, y, dt.astimezone().strftime("%H:%M"), BRIGHT if soon else DIM if past else GREY)
+            self.text(8, y, fit(summary, self.w - 9), WHITE if soon else FAINT if past else GREY)
+
+
+if __name__ == "__main__":
+    main(Calendar)

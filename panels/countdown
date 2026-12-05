@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+# desk panel: a plain countdown. It belongs to the helm block on when it
+# starts (or the one b set it from); at zero it flashes and offers to tick
+# that block: y ticks it and hands focus back, n just clears it. The state
+# lives in $RUN/desk-countdown.json, so moving the desk to another monitor
+# (which restarts the panels) doesn't lose it.
+#
+#   s start / pause   + - five minutes   > < one minute
+#   b run to the end of the block on now   r reset
+import json, os, sys, time
+from datetime import datetime
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from _panel import (Panel, main, helm, desk, fit, hm, big_scale, big_size, RUN,  # noqa: E402
+                    BRIGHT, RED, DEEP, WHITE, GREY, DIM, FAINT, GREEN)
+
+STATE = os.path.join(RUN, "desk-countdown.json")
+DEFAULT = 30 * 60
+
+
+def minutes(at):
+    h, m = map(int, at.split(":"))
+    return h * 60 + m
+
+
+class Countdown(Panel):
+    EVERY = 60
+    TICK = 0.5
+
+    def __init__(self):
+        super().__init__()
+        self.st = {"end": None, "left": DEFAULT, "block": None, "label": "", "rang": False, "ticked": False}
+        try:
+            with open(STATE) as f:
+                self.st.update(json.load(f))
+        except (OSError, ValueError):
+            pass
+
+    def save(self):
+        os.makedirs(RUN, exist_ok=True)
+        tmp = f"{STATE}.{os.getpid()}"
+        with open(tmp, "w") as f:
+            json.dump(self.st, f)
+        os.replace(tmp, STATE)
+
+    def fetch(self):
+        today = helm("today", "--json")
+        return today["plan"][0]["blocks"] if today.get("plan") else []
+
+    def on_block(self):
+        """(block, seconds to its end) for the block on now."""
+        now = datetime.now()
+        mins = now.hour * 60 + now.minute + now.second / 60
+        for b in reversed(self.data or []):
+            if b.get("at") and b.get("kind") != "event" and not b.get("superseded") and \
+                    minutes(b["at"]) <= mins < minutes(b["at"]) + b["hours"] * 60:
+                return b, (minutes(b["at"]) + b["hours"] * 60 - mins) * 60
+        return None, 0
+
+    def left(self):
+        if self.st["end"] is None:
+            return self.st["left"]
+        return max(self.st["end"] - time.time(), 0)
+
+    def tie(self, block):
+        self.st["block"] = block["block_id"] if block else None
+        self.st["label"] = f'#{block["block_id"]} {block["project"]}' if block else ""
+
+    def draw(self):
+        left = self.left()
+        running = self.st["end"] is not None
+        if running and left <= 0 and not self.st["rang"]:
+            self.st["rang"] = True
+            self.save()
+        rang = self.st["rang"]
+        s = hm(left, seconds=True) if left < 3600 else hm(left)
+        flash = rang and int(time.time() * 2) % 2 == 0
+        colour = BRIGHT if flash else "#331010" if rang else RED if running else DEEP
+        y = min(self.digits(s, self.h - 3, colour) + 1, self.h - 2)
+        if rang and self.st["block"] and not self.st["ticked"]:
+            self.centre(y, f'time. tick {self.st["label"]}?  y / n', BRIGHT)
+        elif rang:
+            self.centre(y, "time.  r reset", BRIGHT)
+        elif self.st["label"]:
+            self.centre(y, ("for " if running else "paused · for ") + self.st["label"], GREY)
+        elif not running:
+            self.centre(y, "s start", DIM)
+        self.hints("s go  +/- 5m  b block  r reset")
+
+    def on_key(self, ch):
+        st, left = self.st, self.left()
+        if st["rang"] and ch in "yn":
+            if ch == "y" and st["block"] and not st["ticked"]:
+                block = st["block"]
+                self.later(helm, "plan", "tick", str(block), parse=False)
+                st["ticked"] = True
+                desk("unfocus")
+            self.reset()
+        elif ch == "s" and not st["rang"]:
+            if st["end"] is None:
+                if not st["block"]:
+                    self.tie(self.on_block()[0])
+                st["end"] = time.time() + left
+            else:
+                st["end"], st["left"] = None, left
+        elif ch in "+-><" and not st["rang"]:
+            step = {"+": 300, "-": -300, ">": 60, "<": -60}[ch]
+            if st["end"] is None:
+                st["left"] = max(left + step, 60)
+            else:
+                st["end"] = time.time() + max(left + step, 60)
+        elif ch == "b":
+            block, secs = self.on_block()
+            if block:
+                self.tie(block)
+                st.update(end=time.time() + secs, rang=False, ticked=False)
+        elif ch == "r":
+            self.reset()
+            return
+        self.save()
+        self.wake()
+
+    def reset(self):
+        self.st.update(end=None, left=DEFAULT, block=None, label="", rang=False, ticked=False)
+        self.save()
+        self.wake()
+
+
+if __name__ == "__main__":
+    main(Countdown)

@@ -198,6 +198,84 @@ It reads the calendars ticked in GNOME Calendar's list. To narrow that, set
 `CMATRIX_SAVER_SOURCES`. Repeating events need `python3-dateutil`
 (`sudo apt install python3-dateutil` if it's missing).
 
+## Desk
+
+`cmatrix-saver desk` opens the **desk**: a fullscreen kitty that stays up on
+one monitor while you work, holding a grid of panels in the saver's reds. It
+fades in and out, and it never takes the keyboard by itself. It works as one
+key to open or close it and one to focus it:
+
+```sh
+cmatrix-saver desk            # open on the last monitor used, or close it
+cmatrix-saver desk DP-1       # open there (a connector, or a number from 0)
+cmatrix-saver desk next       # move it to the next monitor
+cmatrix-saver desk focus      # give it the keyboard (opens it if needed)
+cmatrix-saver desk unfocus    # hand the keyboard back
+```
+
+Keeping focus where it was, and moving it to the desk and back, needs the
+[redline](https://github.com/iamzainrizwan/redline) GNOME extension's `Desk`
+D-Bus object; Wayland gives scripts no other way to move focus between
+windows. When the idle saver comes up it covers the desk's monitor too, and
+the desk is back when it closes.
+
+While the desk has the keyboard: `tab` / `shift-tab` move between panels (the
+active one's title lights up), `esc` hands the keyboard back, `M` moves it to
+the next monitor and `?` lists the keys. Other keys go to the panel.
+
+| panel | shows | keys |
+|---|---|---|
+| `now` | the helm block on now and the time left in it, today's blocks and ticks, floor hours, the next deadline | `j`/`k` pick, `x` tick (then focus goes back) |
+| `countdown` | a countdown tied to the block it started in; at zero it flashes and offers to tick that block | `s` start/pause, `+`/`-` 5 min, `>`/`<` 1 min, `b` to the block's end, `r` reset, `y`/`n` at zero |
+| `media` | what's playing (MPRIS), with a progress bar | `space` play/pause, `h`/`l` previous/next |
+| `ambient` | a saver scene in a tile | the scene's (`1`-`9`, `c`) |
+| `clock` | a big clock; each new minute decrypts in | |
+| `calendar` | today's events (the calendar source's reader) | |
+| `deadlines` | OAs, interviews (`helm due`) and uni deadlines, soonest first | |
+| `uni` | this teaching week's loop steps per module | |
+| `week` | last, this and next week's floor blocks per day | |
+| `leetcode` | the next problems and today's count (`helm lc`) | `o` open the next one |
+| `system` | cpu, memory, temperature, battery, network | |
+| `git` | repos with uncommitted, untracked or unpushed work | |
+| `claude` | each Claude Code session: waiting on you, working or done | |
+| `cava` | an audio visualiser, if `cava` is installed | |
+
+The helm panels run the `helm` CLI (`CMATRIX_SAVER_HELM`, else `helm` on the
+`PATH`, else `~/vault/helm/cli/helm`), retrying on `http://alexandria/helm/api`.
+
+The layout lives in `~/.config/cmatrix-saver/desk.toml`: rows from the top,
+each a height share and its cells left to right. `"a:30"` is panel `a` at a
+width share of 30, `"a/b:30"` stacks `a` over `b` in one column, and `"a*2/b"`
+gives `a` twice `b`'s height. A `[panels.NAME]` table holds that panel's
+settings. The default:
+
+```toml
+[[row]]
+height = 45
+cells = ["now:34", "countdown*3/media*2:26", "deadlines/uni:40"]
+
+[[row]]
+height = 30
+cells = ["clock*3/calendar*2:26", "ambient:44", "week*3/leetcode*2:30"]
+
+[[row]]
+height = 25
+cells = ["system:24", "git:24", "claude:28", "cava:24"]
+
+[panels.ambient]
+scene = "random"        # or a scene's name
+
+[panels.git]
+repos = ["~/repos/*", "~/vault", "~/rice", "~/uni-git"]
+```
+
+A panel is any executable in `~/.config/cmatrix-saver/panels/` (or `panels/`
+here). It draws into its tmux pane and reads keys from it;
+`panels/_panel.py` does the drawing, the timing and the data fetching in the
+background, for Python ones. `bin/desk-test` runs the desk in a throwaway
+headless GNOME Shell and writes a screenshot, the focus at each step and the
+fade timings.
+
 ## Scenes
 
 Besides cmatrix and pipes, these come with it. Each game ends by itself

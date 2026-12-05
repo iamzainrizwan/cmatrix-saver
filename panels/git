@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+# desk panel: repos with work that isn't safe yet: uncommitted or untracked
+# files, commits not pushed. Only local state (no fetch). Which repos:
+# [panels.git] repos in desk.toml (globs allowed), by default every repo in
+# ~/repos plus ~/vault, ~/rice and ~/uni-git.
+import glob, os, re, subprocess, sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from _panel import Panel, main, config, fit, BRIGHT, RED, WHITE, GREY, DIM, FAINT  # noqa: E402
+
+DEFAULT = ["~/repos/*", "~/vault", "~/rice", "~/uni-git"]
+
+
+class Git(Panel):
+    EVERY = 60
+
+    def fetch(self):
+        repos = []
+        for pattern in config("git").get("repos", DEFAULT):
+            repos += sorted(glob.glob(os.path.expanduser(pattern)))
+        out = []
+        for r in repos:
+            if not os.path.exists(os.path.join(r, ".git")):
+                continue
+            p = subprocess.run(["git", "-C", r, "status", "--porcelain=v1", "-b"],
+                               capture_output=True, text=True, timeout=10)
+            if p.returncode:
+                continue
+            lines = p.stdout.splitlines()
+            head = lines[0] if lines and lines[0].startswith("##") else ""
+            files = [l for l in lines if not l.startswith("##")]
+            ahead = re.search(r"ahead (\d+)", head)
+            changed = sum(1 for l in files if not l.startswith("??"))
+            untracked = sum(1 for l in files if l.startswith("??"))
+            if changed or untracked or ahead:
+                out.append((os.path.basename(r), changed, untracked, int(ahead[1]) if ahead else 0))
+        return {"dirty": out, "count": len(repos)}
+
+    def draw(self):
+        if self.data is None:
+            self.message(self.error or "looking…", RED if self.error else DIM)
+            return
+        dirty = self.data["dirty"]
+        if not dirty:
+            self.message(f"all {self.data['count']} repos clean and pushed", DIM)
+            return
+        nw = min(max(len(d[0]) for d in dirty), 16)
+        for y, (name, changed, untracked, ahead) in enumerate(dirty[: self.h]):
+            self.text(1, y, fit(name, nw), WHITE)
+            x = nw + 3
+            if changed:
+                x = self.text(x, y, f"{changed} changed", RED) + 2
+            if untracked:
+                x = self.text(x, y, f"{untracked} new", GREY) + 2
+            if ahead:
+                self.text(x, y, f"↑{ahead} unpushed", BRIGHT)
+
+
+if __name__ == "__main__":
+    main(Git)

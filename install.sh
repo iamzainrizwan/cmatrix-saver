@@ -16,7 +16,7 @@ cd "$(dirname "$(readlink -f "$0")")"
 BIN=${BIN:-$HOME/.local/bin}
 CONF=${XDG_CONFIG_HOME:-$HOME/.config}/cmatrix-saver
 UNIT=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
-SCRIPTS=(cmatrix-saver cmatrix-saver-scene)
+SCRIPTS=(cmatrix-saver cmatrix-saver-scene cmatrix-saver-desk cmatrix-saver-xwin)
 
 # the service file, with ExecStart pointing into $BIN
 unit() {
@@ -25,14 +25,14 @@ unit() {
 
 install_() {
   local link=$1 f
-  mkdir -p "$BIN" "$CONF/scenes" "$CONF/sources" "$UNIT"
+  mkdir -p "$BIN" "$CONF/scenes" "$CONF/sources" "$CONF/panels" "$UNIT"
   for f in "${SCRIPTS[@]}"; do
     rm -f "$BIN/$f"
     if ((link)); then ln -s "$PWD/$f" "$BIN/$f"; else install -m755 "$f" "$BIN/$f"; fi
   done
   # a linked clone finds its own scenes/ and sources/ next to the scripts;
   # copies from an earlier install would override them, so they go
-  for f in scenes/* sources/*; do
+  for f in scenes/* sources/* panels/*; do
     [[ -f $f ]] || continue # e.g. a __pycache__
     if ((link)); then
       cmp -s "$f" "$CONF/$f" && rm "$CONF/$f"
@@ -63,7 +63,7 @@ uninstall() {
     rm -f "$BIN/$f"
   done
   # only the repo's own scenes and sources, and only unchanged ones
-  for f in scenes/* sources/*; do
+  for f in scenes/* sources/* panels/*; do
     [[ -f $f ]] || continue
     if cmp -s "$f" "$CONF/$f"; then
       rm "$CONF/$f"
@@ -71,8 +71,8 @@ uninstall() {
       echo "kept $CONF/$f (changed)"
     fi
   done
-  rm -rf "$CONF/scenes/__pycache__"
-  rmdir "$CONF/scenes" "$CONF/sources" "$CONF" 2>/dev/null || true
+  rm -rf "$CONF/scenes/__pycache__" "$CONF/panels/__pycache__"
+  rmdir "$CONF/scenes" "$CONF/sources" "$CONF/panels" "$CONF" 2>/dev/null || true
   echo "uninstalled"
 }
 

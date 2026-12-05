@@ -15,10 +15,17 @@ straight to main, no PRs or worktree branches left behind.
   sync to GNOME.
 - Keys that change the background apply to every monitor; `t` and `?` act on the primary monitor.
 
-- **Planned: desk mode** (`--desk [MONITOR]`, a persistent panel screen; design in
-  `~/vault/projects/ideas/2026-12-01-helm-second-monitor.md`). On idle the normal saver takes over the
-  desk monitor. Zain wants to make his own edits to the saver for that hand-off: ask what they are before
-  building it.
+- **Desk mode** (`cmatrix-saver desk`, README "Desk"): `cmatrix-saver-desk` builds a tmux grid of
+  panels from `desk.toml`, computing tmux's layout string itself (`select-layout`) so the shares hold at
+  any size; the `client-resized` hook lays it out again. Panels are executables in `panels/`
+  (`_panel.py` is the Python base, built on `scenes/_scene.py`'s buffer). Focus handling lives in the
+  redline extension (`desk.js`, D-Bus `io.github.iamzainrizwan.Redline.Desk`). The idle saver simply
+  covers the desk's monitor; Zain may want his own saver edits for that hand-off.
+- `cmatrix-saver-xwin` places windows on their monitor and fades them (`_NET_WM_WINDOW_OPACITY`, the
+  whole window, text included). Test GUI changes with `bin/desk-test` (headless shell, fake systemd so
+  XWayland starts), never on the live monitors.
+- `pgrep -f` patterns for the windows are anchored to `kitty`: a bare `--class cmatrix-saver` also
+  matches any shell whose command line mentions it.
 
 ## Style
 

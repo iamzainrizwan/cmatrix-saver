@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# Try desk mode and the window fades in a throwaway headless GNOME Shell
+# (one 1920x1080 virtual monitor, XWayland for the kitty windows), never the
+# live session:
+#
+#   bin/desk-test        → prints the output dir: desk.png (the desk once
+#                          its panels have data), focus.txt (who had the
+#                          keyboard at each step), fade.txt (window opacity
+#                          over time: desk in, desk out, saver out), shell.log
+#
+# It loads the redline extension from ~/repos/redline (REDLINE=dir to point
+# elsewhere) for the desk's focus handling, opens a GTK window to stand in
+# for the one you're working in, then: opens the desk (focus must stay on
+# the work window), `desk focus`, `desk unfocus`, `desk off`, and the saver
+# (`cmatrix-saver now`) closing. The bus, dconf, X display, tmux sockets and
+# the saver's run dir are all the test's own (the XDG vars are set before
+# dbus-run-session, or dconf would write the real settings).
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+REDLINE=${REDLINE:-$HOME/repos/redline}
+if pgrep -u "$UID" -f -- '(^|/)kitty .*--class cmatrix-saver' >/dev/null; then
+  echo "a saver or desk window is up in the real session; close it first" >&2
+  exit 1
+fi
+T="$(mktemp -d "${TMPDIR:-/tmp}/desk-test.XXXXXX")"
+mkdir -p "$T"/{config,cache,out,run,tmux,cmd,data/gnome-shell/extensions/desk-probe@zain}
+ln -s "$REDLINE/redline@zain" "$T/data/gnome-shell/extensions/redline@zain"
+
+cat >"$T/data/gnome-shell/extensions/desk-probe@zain/metadata.json" <<'EOF'
+{"uuid": "desk-probe@zain", "name": "desk test probe", "description": "test only", "shell-version": ["46"]}
+EOF
+# Samples focus and the cmatrix-saver windows' opacity every 30 ms, and
+# takes a screenshot whenever the script drops a file in cmd/.
+cat >"$T/data/gnome-shell/extensions/desk-probe@zain/extension.js" <<EOF
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Shell from 'gi://Shell';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+
+Gio._promisify(Shell.Screenshot.prototype, 'screenshot_area');
+const T = '$T';
+const t0 = GLib.get_monotonic_time();
+
+export default class extends Extension {
+    enable() {
+        // the X display and cookie this shell's XWayland uses, for the script
+        GLib.file_set_contents(T + '/out/xenv', \`\${GLib.getenv('DISPLAY')} \${GLib.getenv('XAUTHORITY')}\`);
+        this._fade = [];
+        this._last = '';
+        this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 30, () => {
+            this._sample();
+            return GLib.SOURCE_CONTINUE;
+        });
+    }
+
+    disable() {}
+
+    _sample() {
+        const ms = Math.round((GLib.get_monotonic_time() - t0) / 1000);
+        // the headless shell starts in the overview and doesn't focus new
+        // windows: close it, and put the work window in front like a real one
+        if (Main.overview.visible && ms > 3000)
+            Main.overview.hide();
+        const work = global.get_window_actors().map(a => a.meta_window)
+            .find(w => w.get_title() === 'work window');
+        if (work && !this._worked) {
+            this._worked = true;
+            work.activate(global.get_current_time());
+        }
+        // mutter puts _NET_WM_WINDOW_OPACITY on the surface actor; the
+        // window actor's own opacity is GNOME's map/destroy animation
+        const actors = global.get_window_actors()
+            .filter(a => (a.meta_window.get_wm_class() ?? '').startsWith('cmatrix-saver'));
+        const line = actors.map(a => \`\${a.meta_window.get_wm_class()}=\${a.get_first_child()?.opacity}/\${a.opacity}\`).join(' ');
+        if (line !== this._last) {
+            this._fade.push(\`\${ms} \${line || '(none)'}\`);
+            this._last = line;
+            GLib.file_set_contents(T + '/out/fade.txt', this._fade.join('\n') + '\n');
+        }
+        const dir = Gio.File.new_for_path(T + '/cmd');
+        const files = dir.enumerate_children('standard::name', 0, null);
+        let info;
+        while ((info = files.next_file(null))) {
+            const name = info.get_name();
+            Gio.File.new_for_path(T + '/cmd/' + name).delete(null);
+            if (name.startsWith('focus-')) {
+                const f = global.display.focus_window;
+                const out = Gio.File.new_for_path(T + '/out/focus.txt');
+                const stream = out.append_to(Gio.FileCreateFlags.NONE, null);
+                stream.write_all(\`\${name.slice(6)}: \${f?.get_wm_class() ?? 'none'} (\${f?.get_title() ?? ''})\n\`, null);
+                stream.close(null);
+            } else {
+                this._shot(name);
+            }
+        }
+    }
+
+    async _shot(name) {
+        const stream = Gio.File.new_for_path(\`\${T}/out/\${name}.png\`)
+            .replace(null, false, Gio.FileCreateFlags.NONE, null);
+        await new Shell.Screenshot().screenshot_area(0, 0, global.stage.width, global.stage.height, stream);
+        stream.close(null);
+    }
+}
+EOF
+
+cat >"$T/window.py" <<'EOF'
+import gi
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk
+w = Gtk.Window(title='work window')
+w.set_default_size(900, 600)
+w.connect('destroy', Gtk.main_quit)
+w.show_all()
+Gtk.main()
+EOF
+
+# The shell starts its X11 session services through systemd before it lets
+# X clients in, and a throwaway bus has no systemd: this answers StartUnit
+# with a job that's already done.
+cat >"$T/fake-systemd.py" <<'EOF'
+from gi.repository import Gio, GLib
+XML = '''<node><interface name="org.freedesktop.systemd1.Manager">
+<method name="GetUnit"><arg type="s" direction="in"/><arg type="o" direction="out"/></method>
+<method name="StartUnit"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="o" direction="out"/></method>
+<method name="StopUnit"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="o" direction="out"/></method>
+<method name="Subscribe"/>
+<signal name="JobRemoved"><arg type="u"/><arg type="o"/><arg type="s"/><arg type="s"/></signal>
+</interface></node>'''
+IFACE = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
+PATH = '/org/freedesktop/systemd1'
+jobs = [0]
+def call(conn, sender, path, iface, method, params, inv):
+    if method == 'GetUnit':
+        inv.return_dbus_error('org.freedesktop.systemd1.NoSuchUnit', 'no such unit')
+    elif method in ('StartUnit', 'StopUnit'):
+        jobs[0] += 1
+        job = f'{PATH}/job/{jobs[0]}'
+        inv.return_value(GLib.Variant('(o)', (job,)))
+        GLib.timeout_add(50, lambda: conn.emit_signal(None, PATH, IFACE.name, 'JobRemoved',
+            GLib.Variant('(uoss)', (jobs[0], job, params[0], 'done'))) and False)
+    else:
+        inv.return_value(None)
+def on_bus(conn, name):
+    conn.register_object(PATH, IFACE, call, None, None)
+Gio.bus_own_name(Gio.BusType.SESSION, 'org.freedesktop.systemd1', 0, on_bus, None, None)
+GLib.MainLoop().run()
+EOF
+
+cat >"$T/inner.sh" <<EOF
+#!/usr/bin/env bash
+tr '\0' '\n' < /proc/\$PPID/environ | grep -qx 'XDG_CONFIG_HOME=$T/config' ||
+  { echo "ABORT: bus not isolated" >&2; exit 1; }
+dconf write /org/cmatrix/isolation-probe true
+[[ -f $T/config/dconf/user ]] ||
+  { dconf reset /org/cmatrix/isolation-probe; echo "ABORT: dconf not isolated" >&2; exit 1; }
+gsettings set org.gnome.shell enabled-extensions "['redline@zain', 'desk-probe@zain']"
+gsettings set org.gnome.shell disable-user-extensions false
+
+python3 -I $T/fake-systemd.py &
+sleep 1  # own the name before the shell asks for it
+gnome-shell --headless --wayland --virtual-monitor 1920x1080 > $T/out/shell.log 2>&1 &
+shell=\$!
+for _ in \$(seq 40); do
+  wl=\$(grep -oP "Using Wayland display name '\\K[^']+" $T/out/shell.log | head -1 || true)
+  x=\$(grep -oP "Using public X11 display \\K:[0-9]+" $T/out/shell.log | head -1 || true)
+  [[ -n \$wl && -n \$x ]] && break
+  sleep 0.5
+done
+if [[ -z \${wl:-} || -z \${x:-} || \$wl == "$WAYLAND_DISPLAY" || \$x == "${DISPLAY:-:0}" ]]; then
+  echo "ABORT: no separate test display (wayland=\${wl:-} x11=\${x:-})" >&2
+  kill \$shell; exit 1
+fi
+# the X display and cookie mutter made for this shell's XWayland (the probe
+# reads them from inside the shell)
+for _ in \$(seq 40); do [[ -s $T/out/xenv ]] && break; sleep 0.5; done
+read -r x auth < $T/out/xenv
+export WAYLAND_DISPLAY=\${XDG_RUNTIME_DIR:-/run/user/\$UID}/\$wl DISPLAY=\$x XAUTHORITY=\$auth
+export TMUX_TMPDIR=$T/tmux XDG_STATE_HOME=$T/state PATH=$REPO:\$HOME/vault/helm/cli:\$PATH
+unset TMUX
+step() { sleep "\$1"; touch "$T/cmd/\$2"; }
+
+sleep 4
+GDK_BACKEND=wayland NO_AT_BRIDGE=1 python3 -I $T/window.py &
+step 2 focus-before-desk
+$REPO/cmatrix-saver desk 0
+step 1 focus-desk-open
+step 9 desk
+step 0.5 focus-desk-settled
+$REPO/cmatrix-saver desk focus
+step 0.6 focus-after-desk-focus
+$REPO/cmatrix-saver desk unfocus
+step 0.6 focus-after-desk-unfocus
+$REPO/cmatrix-saver desk off
+step 1 after-off
+XDG_RUNTIME_DIR=$T/run CMATRIX_SAVER_SCENES=life $REPO/cmatrix-saver now &
+sleep 4
+touch $T/run/cmatrix-saver-\$UID/quit
+step 2 focus-after-saver
+sleep 1
+kill \$shell 2>/dev/null; sleep 1; kill -9 \$shell 2>/dev/null || true
+EOF
+chmod +x "$T/inner.sh"
+
+XDG_CONFIG_HOME="$T/config" XDG_DATA_HOME="$T/data" XDG_CACHE_HOME="$T/cache" \
+  timeout 120 dbus-run-session -- "$T/inner.sh" >"$T/out/session.log" 2>&1 || true
+
+grep -h ABORT "$T/out/session.log" >&2 || true
+echo "--- focus"
+cat "$T/out/focus.txt" 2>/dev/null || true
+echo "--- fade (ms since the shell started, opacity 0-255)"
+cat "$T/out/fade.txt" 2>/dev/null || true
+grep -E 'JS ERROR|desk' "$T/out/shell.log" || true
+echo "output: $T/out"

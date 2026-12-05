@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+# desk panel: a big HH:MM with the date under it. Each new minute decrypts
+# in, digit by digit out of scrambled glyphs, like the saver's title.
+import os, sys, time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from _panel import Panel, main, RED, GREY, DIM  # noqa: E402
+
+DECRYPT = 1.2  # seconds a new minute takes to resolve
+
+
+class Clock(Panel):
+    EVERY = 3600
+    TICK = 1.0
+
+    def __init__(self):
+        super().__init__()
+        self.minute = None
+        self.since = 0.0
+
+    def draw(self):
+        now = time.localtime()
+        s = time.strftime("%H:%M", now)
+        if s != self.minute:
+            self.minute, self.since = s, time.monotonic()
+        t = (time.monotonic() - self.since) / DECRYPT
+        scramble = [t < 1 and c != ":" and i >= int(t * len(s)) for i, c in enumerate(s)]
+        # fast frames while it decrypts, then back to once a second
+        self.TICK = 0.05 if any(scramble) else 1.0
+        under = self.digits(s, self.h - 2, RED, scramble)
+        date = time.strftime("%a %d %b", now).lower()
+        sec = time.strftime(":%S", now)
+        x = (self.w - len(date) - len(sec) - 2) // 2
+        y = min(under + 1, self.h - 1)
+        self.text(x, y, date, GREY)
+        self.text(x + len(date) + 2, y, sec, DIM)
+
+
+if __name__ == "__main__":
+    main(Clock)

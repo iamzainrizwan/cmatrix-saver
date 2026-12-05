@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+# desk panel: what's due, soonest first: OAs and interviews still to do
+# (`helm due`) and uni deadlines (`helm uni`). Days left in bright red
+# within two days, white within a week. A planned date shows after it.
+import os, re, sys
+from datetime import date
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from _panel import Panel, main, helm, fit, BRIGHT, RED, WHITE, GREY, DIM, FAINT  # noqa: E402
+
+
+def day(s):
+    m = re.match(r"(\d{4}-\d{2}-\d{2})", s or "")
+    return date.fromisoformat(m[1]) if m else None
+
+
+class Deadlines(Panel):
+    EVERY = 300
+
+    def fetch(self):
+        rows = []
+        for d in helm("due", "--json"):
+            # source_key: a uni deadline helm mirrors, listed from `helm uni` below
+            if not d.get("done") and day(d["due"]) and not d.get("source_key"):
+                who = d.get("company") or (d.get("application_id") or "").split("-")[0]
+                rows.append((day(d["due"]), who, d["title"], day(d.get("planned"))))
+        for m in helm("uni", "--json")["modules"]:
+            for c in m.get("components", []):
+                when = day(c.get("deadline"))
+                if when and when >= date.today():
+                    rows.append((when, m["short"], c["name"], None))
+        return sorted(rows, key=lambda r: r[0])
+
+    def draw(self):
+        if self.data is None:
+            self.message(self.error or "asking helm…", RED if self.error else DIM)
+            return
+        today = date.today()
+        for y, (when, who, what, planned) in enumerate(self.data[: self.h]):
+            days = (when - today).days
+            left = "today" if days == 0 else "late" if days < 0 else f"{days}d"
+            colour = BRIGHT if days <= 2 else WHITE if days <= 7 else GREY
+            self.text(1, y, f"{left:>5}", colour)
+            x = self.text(8, y, fit(who, 10), RED if days <= 7 else DIM)
+            tail = f"  plan {planned.strftime('%a').lower()}" if planned and planned >= today else ""
+            x = self.text(max(x + 1, 19), y, fit(what, self.w - max(x + 1, 19) - len(tail) - 1),
+                          WHITE if days <= 7 else GREY)
+            if tail:
+                self.text(x, y, tail, DIM)
+
+
+if __name__ == "__main__":
+    main(Deadlines)

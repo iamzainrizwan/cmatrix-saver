@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+# desk panel: each Claude Code session's state, from the log the claude
+# notice source keeps (sources/claude, a Claude Code hook): waiting on you
+# (a permission prompt or a question), working, or done. Waiting first.
+# Done sessions drop off after DONE_HOURS, working ones after STALE_HOURS.
+import os, sys, time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from _panel import Panel, main, fit, ago, RUN, BRIGHT, RED, WHITE, GREY, DIM, FAINT, BLACK  # noqa: E402
+
+LOG = os.path.join(RUN, "claude.log")
+DONE_HOURS, STALE_HOURS = 3, 12
+ORDER = {"input": 0, "busy": 1, "done": 2}
+
+
+class Claude(Panel):
+    EVERY = 3
+    TICK = 3.0
+
+    def fetch(self):
+        try:
+            with open(LOG) as f:
+                lines = f.read().splitlines()
+        except OSError:
+            return []
+        latest = {}
+        for line in lines:
+            parts = line.split("\t")
+            if len(parts) == 5 and parts[0].isdigit():
+                latest[parts[2] or parts[3]] = parts
+        now = time.time() * 1000
+        out = []
+        for ts, kind, _, project, msg in latest.values():
+            age = (now - int(ts)) / 3600000
+            if (kind == "done" and age > DONE_HOURS) or age > STALE_HOURS:
+                continue
+            out.append((ORDER.get(kind, 3), -int(ts), kind, project, msg))
+        return sorted(out)
+
+    def draw(self):
+        if not self.data:
+            self.message("no sessions", DIM)
+            return
+        nw = min(max(len(r[3]) for r in self.data), 18)
+        for y, (_, ts, kind, project, msg) in enumerate(self.data[: self.h]):
+            if kind == "input":
+                self.text(1, y, " wait ", BLACK, RED)
+                detail, fg = msg.removeprefix("Claude ") or "needs input", WHITE
+            elif kind == "busy":
+                self.text(1, y, " work ", BRIGHT)
+                detail, fg = "", GREY
+            else:
+                self.text(1, y, " done ", DIM)
+                detail, fg = "", DIM
+            self.text(8, y, fit(project, nw), WHITE if kind != "done" else GREY)
+            a = ago(-ts)
+            self.text(self.w - 1 - len(a), y, a, FAINT)
+            room = self.w - (9 + nw) - len(a) - 2
+            if detail and room > 4:
+                self.text(9 + nw, y, fit(detail, room), fg)
+
+
+if __name__ == "__main__":
+    main(Claude)

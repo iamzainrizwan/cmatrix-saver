@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+# desk panel: this teaching week's loop steps per module (`helm uni`):
+# green when done, red when not yet planned, grey when planned (with the
+# day). Read-only: uni ticks belong to helm's blocks.
+import os, sys
+from datetime import date
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from _panel import Panel, main, helm, fit, RED, WHITE, GREY, DIM, FAINT, GREEN  # noqa: E402
+
+
+class Uni(Panel):
+    EVERY = 300
+
+    def fetch(self):
+        u = helm("uni", "--json")
+        rows = []
+        for m in u["modules"]:
+            week = next((w for w in m.get("weeks", []) if w["week"] == u["week"]), None)
+            if week and week.get("steps"):
+                rows.append((m["short"], week.get("title") or "", week["steps"]))
+        return {"week": u["week"], "rows": rows}
+
+    def draw(self):
+        if self.data is None:
+            self.message(self.error or "asking helm…", RED if self.error else DIM)
+            return
+        self.text(1, 0, f"teaching week {self.data['week']}", DIM)
+        y = 1
+        for short, title, steps in self.data["rows"]:
+            if y >= self.h:
+                break
+            x = self.text(1, y, f"{short:<4}", RED)
+            for s in steps:
+                if s.get("done"):
+                    label, fg = s["step"], GREEN
+                elif s.get("planned"):
+                    d = date.fromisoformat(s["planned"][0]["date"])
+                    label, fg = f'{s["step"]} {d.strftime("%a").lower()}', GREY
+                else:
+                    label, fg = s["step"], RED
+                if x + len(label) + 2 > self.w:
+                    break
+                x = self.text(x + 1, y, label, fg) + 1
+            y += 1
+            if y < self.h and self.h > 2 * len(self.data["rows"]) + 1:
+                self.text(6, y, fit(title.lower(), self.w - 7), FAINT)
+                y += 1
+
+
+if __name__ == "__main__":
+    main(Uni)

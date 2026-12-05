@@ -54,6 +54,8 @@ KITTY=$HOME/.local/bin/kitty
 [[ -x $KITTY ]] || KITTY=$(command -v kitty)
 KITTEN="$(dirname "$(readlink -f "$KITTY")")/kitten"
 SCENE="$(dirname "$(readlink -f "$0")")/cmatrix-saver-scene"
+DESK="$(dirname "$(readlink -f "$0")")/cmatrix-saver-desk"
+XWIN="$(dirname "$(readlink -f "$0")")/cmatrix-saver-xwin"
 export KITTEN
 pids=()
 launched=0
@@ -78,8 +80,8 @@ locked() {
     --method org.gnome.ScreenSaver.GetActive 2>/dev/null | grep -q true
 }
 
-# "x y primary" (top-left in logical px, 1 if GNOME's primary display) of
-# each monitor, from Mutter's DisplayConfig.
+# "x y primary connector" (top-left in logical px, 1 if GNOME's primary
+# display, e.g. DP-1) of each monitor, from Mutter's DisplayConfig.
 monitors() {
   python3 - 2>/dev/null <<'EOF'
 import gi
@@ -90,8 +92,8 @@ state = bus.call_sync(
     "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
     "org.gnome.Mutter.DisplayConfig", "GetCurrentState",
     None, None, 0, -1, None).unpack()
-for x, y, _scale, _transform, primary, *_ in state[2]:
-    print(x, y, int(primary))
+for x, y, _scale, _transform, primary, mons, *_ in state[2]:
+    print(x, y, int(primary), mons[0][0])
 EOF
 }
 
@@ -153,7 +155,7 @@ launch() {
   # others decrypt the time/date instead and run the same scene, no bar
   local placements=()
   for m in "${mons[@]}"; do
-    read -r x y primary <<<"$m"
+    read -r x y primary _ <<<"$m"
     CMATRIX_SAVER_SLOT=$n CMATRIX_SAVER_PRIMARY=$primary \
       "$KITTY" -o linux_display_server=x11 \
       --position "$((x + 50))x$((y + 50))" "${common[@]}" \
@@ -165,55 +167,11 @@ launch() {
   place "${placements[@]}" &
 }
 
-# Mutter can ignore --position too (seen on GNOME 46 with a fractionally
-# scaled monitor: every window landed on the same monitor, the primary's on
-# top), so once each kitty's window is up, ask for it to be fullscreened on
-# its monitor explicitly (_NET_WM_FULLSCREEN_MONITORS). It also gives each
-# window a blank pointer: kitty only hides it after the mouse has been still
-# over a focused window, which a shortcut-launched one may never be (any
-# mouse movement closes the saver anyway). Args: "pid x y"...
+# Mutter can ignore --position, so cmatrix-saver-xwin fullscreens each
+# window on its monitor once it's up, and blanks its pointer (any mouse
+# movement closes the saver anyway). Args: "pid x y"...
 place() {
-  python3 - "$@" 2>/dev/null <<'EOF'
-import os, re, subprocess, sys, time
-import gi
-gi.require_version("Gdk", "3.0")
-gi.require_version("GdkX11", "3.0")
-from gi.repository import Gdk, GdkX11
-
-Gdk.set_allowed_backends("x11")
-disp = Gdk.Display.open(os.environ["DISPLAY"])
-mons = {}
-for i in range(disp.get_n_monitors()):
-    g = disp.get_monitor(i).get_geometry()
-    mons[g.x, g.y] = i
-want = {}
-for arg in sys.argv[1:]:
-    pid, x, y = map(int, arg.split())
-    if (x, y) in mons:
-        want[pid] = mons[x, y]
-
-blank = Gdk.Cursor.new_for_display(disp, Gdk.CursorType.BLANK_CURSOR)
-
-def out(*cmd):
-    return subprocess.run(cmd, capture_output=True, text=True).stdout
-
-deadline = time.monotonic() + 10
-while want and time.monotonic() < deadline:
-    time.sleep(0.25)
-    tree = out("xwininfo", "-root", "-tree")
-    for xid in re.findall(r'^\s*(0x[0-9a-f]+) .*\("cmatrix-saver"', tree, re.M):
-        props = out("xprop", "-id", xid, "_NET_WM_PID", "_NET_WM_STATE")
-        m = re.search(r"_NET_WM_PID\(CARDINAL\) = (\d+)", props)
-        # mapped and managed: Mutter has applied --start-as fullscreen
-        if not m or "_NET_WM_STATE_FULLSCREEN" not in props:
-            continue
-        mon = want.pop(int(m.group(1)), None)
-        if mon is not None:
-            win = GdkX11.X11Window.foreign_new_for_display(disp, int(xid, 16))
-            win.fullscreen_on_monitor(mon)
-            win.set_cursor(blank)
-            disp.flush()
-EOF
+  "$XWIN" place cmatrix-saver --cursor "$@" 2>/dev/null
 }
 
 alive() {
@@ -222,8 +180,13 @@ alive() {
   return 1
 }
 
+# Fades the windows out (text and all) before they go, rather than
+# snapping straight back to the desktop.
 close_all() {
-  ((${#pids[@]})) && kill "${pids[@]}" 2>/dev/null
+  if ((${#pids[@]})); then
+    "$XWIN" fade cmatrix-saver 1 0 0.3 "${pids[@]}" 2>/dev/null
+    kill "${pids[@]}" 2>/dev/null
+  fi
   pids=()
 }
 
@@ -247,7 +210,101 @@ settling() {
 # Saver windows from any instance (the idle service, or `now`/`test`), so
 # the two never stack a second set of windows on top of the first.
 running() {
-  pgrep -u "$UID" -f -- '--class cmatrix-saver' >/dev/null
+  pgrep -u "$UID" -f -- '(^|/)kitty .*--class cmatrix-saver( |$)' >/dev/null
+}
+
+# -- desk mode ----------------------------------------------------------
+# `cmatrix-saver desk` toggles the desk: a kitty that stays up on one
+# monitor holding a grid of panels (cmatrix-saver-desk). It never takes
+# focus by itself; that's the redline GNOME extension's Desk D-Bus object,
+# which also moves focus to it and back (focus/unfocus below). When the
+# idle saver comes up it covers the desk's monitor too, and the desk is
+# there again when it closes.
+#
+#   desk [MONITOR]   toggle; with a monitor (DP-1, or its number from 0),
+#                    open there (moving it if it's up). Default: the last
+#                    one used, else the first that isn't GNOME's primary
+#   desk next        move it to the next monitor
+#   desk focus       give it the keyboard (opening it if needed)
+#   desk unfocus     hand the keyboard back to the window before it
+#   desk off         close it
+DESK_STATE=${XDG_STATE_HOME:-$HOME/.local/state}/cmatrix-saver/desk-monitor
+DESK_DBUS=(--session --dest org.gnome.Shell --object-path /io/github/iamzainrizwan/Redline/Desk)
+
+desk_pids() {
+  pgrep -u "$UID" -f -- '(^|/)kitty .*--class cmatrix-saver-desk( |$)' | tr '\n' ' '
+}
+
+# "x y connector" of the monitor $1 names (connector or number), falling
+# back as above
+desk_monitor() {
+  local want=$1 x y primary conn n=0 pick='' other='' first=''
+  while read -r x y primary conn; do
+    [[ -z $first ]] && first="$x $y $conn"
+    ((primary)) || [[ -n $other ]] || other="$x $y $conn"
+    [[ $conn == "$want" || $n == "$want" ]] && pick="$x $y $conn"
+    ((n++))
+  done < <(monitors)
+  echo "${pick:-${other:-$first}}"
+}
+
+desk_open() {
+  local x y conn
+  read -r x y conn < <(desk_monitor "$1")
+  [[ -n $conn ]] || { echo "desk: no monitors found" >&2; return 1; }
+  mkdir -p "$(dirname "$DESK_STATE")"
+  echo "$conn" >"$DESK_STATE"
+  local opts=(-o linux_display_server=x11 --position "$((x + 50))x$((y + 50))"
+    --class cmatrix-saver-desk --start-as fullscreen --listen-on "unix:@cmatrix-saver-desk-$$"
+    -o background=#000000 -o window_padding_width=0 -o confirm_os_window_close=0
+    -o background_opacity=0 -o dynamic_background_opacity=yes -o allow_remote_control=socket-only)
+  [[ -n ${CMATRIX_SAVER_DESK_FONT_SIZE:-} ]] && opts+=(-o "font_size=$CMATRIX_SAVER_DESK_FONT_SIZE")
+  setsid "$KITTY" "${opts[@]}" "$DESK" >/dev/null 2>&1 &
+  "$XWIN" place cmatrix-saver-desk --fade 0.45 "$! $x $y" 2>/dev/null
+}
+
+desk_close() {
+  # shellcheck disable=SC2086 # one pid per word
+  "$XWIN" fade cmatrix-saver-desk 1 0 0.3 $1 2>/dev/null
+  # shellcheck disable=SC2086
+  kill $1 2>/dev/null
+}
+
+desk_call() {
+  gdbus call "${DESK_DBUS[@]}" --method "io.github.iamzainrizwan.Redline.Desk.$1" >/dev/null 2>&1 || {
+    echo "desk: redline's Desk object isn't there (log out and back in after updating redline)" >&2
+    return 1
+  }
+}
+
+desk() {
+  local open last next x y primary conn mons=()
+  open=$(desk_pids)
+  last=$(cat "$DESK_STATE" 2>/dev/null)
+  case ${1:-} in
+  focus)
+    [[ -n $open ]] || desk_open "$last"
+    desk_call Focus
+    ;;
+  unfocus) desk_call Return ;;
+  off) [[ -z $open ]] || desk_close "$open" ;;
+  next)
+    while read -r x y primary conn; do mons+=("$conn"); done < <(monitors)
+    next=${mons[0]}
+    for i in "${!mons[@]}"; do
+      [[ ${mons[i]} == "$last" ]] && next=${mons[(i + 1) % ${#mons[@]}]}
+    done
+    [[ -z $open ]] || desk_close "$open"
+    desk_open "$next" && desk_call Focus
+    ;;
+  '')
+    if [[ -n $open ]]; then desk_close "$open"; else desk_open "$last"; fi
+    ;;
+  *)
+    [[ -z $open ]] || desk_close "$open"
+    desk_open "$1"
+    ;;
+  esac
 }
 
 watchers=()
@@ -255,6 +312,11 @@ trap 'close_all; ((${#watchers[@]})) && kill "${watchers[@]}" 2>/dev/null; exit'
 
 MODE=${1:-}
 case $MODE in
+desk)
+  shift
+  desk "$@"
+  exit
+  ;;
 '')
   # notice sources' collectors; ones without a `watch` just exit
   while read -r src; do

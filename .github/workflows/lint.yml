@@ -10,12 +10,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: shellcheck
-        run: shellcheck cmatrix-saver cmatrix-saver-scene install.sh
+        run: shellcheck cmatrix-saver cmatrix-saver-scene install.sh bin/desk-test panels/ambient panels/cava
       - name: python syntax
-        # the scenes and sources have no .py extension, so compile them by hand
+        # the scenes, sources and panels have no .py extension, so compile
+        # them by hand (the Python ones: a panel can be a shell script)
         run: |
-          python3 - scenes/* sources/* <<'EOF'
+          python3 - scenes/* sources/* panels/* cmatrix-saver-desk cmatrix-saver-xwin <<'EOF'
           import sys
           for f in sys.argv[1:]:
-              compile(open(f).read(), f, "exec")
+              src = open(f).read()
+              if f.endswith(".py") or src.startswith("#!/usr/bin/env python3"):
+                  compile(src, f, "exec")
           EOF

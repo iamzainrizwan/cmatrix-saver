@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+# desk panel: the next LeetCode problems from helm's plan (`helm lc`) and
+# how many were solved today (`helm lc log`). o opens the next one in the
+# browser.
+import os, subprocess, sys
+from datetime import date
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from _panel import Panel, main, helm, fit, BRIGHT, RED, WHITE, GREY, DIM, FAINT, GREEN  # noqa: E402
+
+LEVEL = {"Easy": GREY, "Medium": RED, "Hard": BRIGHT}
+
+
+class Leetcode(Panel):
+    EVERY = 300
+
+    def fetch(self):
+        nxt = helm("lc", "-n", "4", "--json")
+        log = helm("lc", "log", "-n", "40", "--json")
+        today = date.today().isoformat()
+        solved = [e for e in (log if isinstance(log, list) else log.get("log", []))
+                  if str(e.get("date") or e.get("solved_at") or e.get("at") or "").startswith(today)]
+        return {"next": nxt.get("next", []), "missed": nxt.get("missed"), "today": len(solved)}
+
+    def draw(self):
+        if self.data is None:
+            self.message(self.error or "asking helm…", RED if self.error else DIM)
+            return
+        d = self.data
+        x = self.text(1, 0, "today ", DIM)
+        x = self.text(x, 0, str(d["today"]), GREEN if d["today"] >= 2 else WHITE)
+        if d.get("missed"):
+            self.text(x + 3, 0, f"{d['missed']} missed", RED)
+        for i, p in enumerate(d["next"][: max(self.h - 3, 0)]):
+            label = p["label"]
+            name, _, level = label.rpartition(" (")
+            level = level.rstrip(")")
+            fg = WHITE if i == 0 else GREY
+            x = self.text(1, 2 + i, "> " if i == 0 else "  ", RED)
+            x = self.text(x, 2 + i, fit(name or label, self.w - x - len(level) - 3), fg if i == 0 else DIM)
+            self.text(self.w - 1 - len(level), 2 + i, level, LEVEL.get(level, DIM) if i == 0 else FAINT)
+        self.hints("o open next")
+
+    def on_key(self, ch):
+        if ch == "o" and self.data and self.data["next"]:
+            subprocess.Popen(["setsid", "-f", "xdg-open", self.data["next"][0]["url"]],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+if __name__ == "__main__":
+    main(Leetcode)

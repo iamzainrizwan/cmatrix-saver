@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# desk panel: cava, the audio visualiser, in the saver's reds (dark at the
+# bottom of each bar, bright at the top). Needs cava installed.
+command -v cava >/dev/null || {
+  printf '\e[?25l\e[2J\e[%d;2H\e[38;2;68;68;68mcava isn'"'"'t installed\e[0m' $(($(tput lines) / 2))
+  exec sleep infinity
+}
+conf=${CMATRIX_SAVER_RUN:-${XDG_RUNTIME_DIR:-/tmp}/cmatrix-saver-$UID}/desk-cava.conf
+mkdir -p "$(dirname "$conf")"
+cat >"$conf" <<'EOF'
+[general]
+framerate = 30
+bar_width = 2
+bar_spacing = 1
+sleep_timer = 5
+
+[output]
+method = ncurses
+
+[color]
+background = '#000000'
+gradient = 1
+gradient_count = 3
+gradient_color_1 = '#331010'
+gradient_color_2 = '#882222'
+gradient_color_3 = '#ff4444'
+
+[smoothing]
+noise_reduction = 77
+EOF
+while :; do
+  cava -p "$conf"
+  sleep 1
+done

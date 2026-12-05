@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# desk panel: a saver scene in a tile. Which one: the first argument, or
+# [panels.ambient] scene in desk.toml, or "random" (any installed scene but
+# cmatrix and pipes, which want the whole screen); a scene that exits starts
+# again. Keys reach the scene when its pane is focused (1-9 speed, c colour).
+here=$(dirname "$(readlink -f "$0")")
+scene=${1:-$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from _panel import config; print(config("ambient").get("scene", "random"))' "$here")}
+
+paths() {
+  local d f
+  for d in "$here/../scenes" "${XDG_CONFIG_HOME:-$HOME/.config}/cmatrix-saver/scenes"; do
+    for f in "$d"/*; do
+      [[ -f $f && -x $f && ${f##*/} != _* ]] && echo "$f"
+    done
+  done
+}
+
+while :; do
+  case $scene in
+  cmatrix) cmd=(cmatrix -b -u 5 -C red) ;;
+  random | '')
+    mapfile -t pool < <(paths)
+    ((${#pool[@]})) || { printf '\e[?25l\e[2J\e[38;2;68;68;68m no scenes\e[0m'; exec sleep infinity; }
+    cmd=("${pool[RANDOM % ${#pool[@]}]}")
+    ;;
+  *) cmd=("$(paths | grep "/$scene\$" | tail -1)") ;;
+  esac
+  [[ -n ${cmd[0]} ]] && "${cmd[@]}"
+  sleep 1
+done

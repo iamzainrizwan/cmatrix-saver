@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+# desk panel: today in helm. The block on now (or the next one) with the time
+# left in it, today's blocks with their ticks, floor hours and the next
+# deadline. j/k pick a block, x ticks it (or unticks a done one) through
+# `helm plan tick` and hands focus back to the window you came from.
+import os, sys, time
+from datetime import datetime
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from _panel import (Panel, main, helm, desk, fit, wrap, hm, BRIGHT, RED, DARK, WHITE,  # noqa: E402
+                    GREY, DIM, FAINT, GREEN, BLACK)
+
+
+def minutes(at):
+    h, m = map(int, at.split(":"))
+    return h * 60 + m
+
+
+class Now(Panel):
+    EVERY = 60
+
+    def __init__(self):
+        super().__init__()
+        self.sel = None  # block_id picked with j/k
+        self.ticking = set()
+
+    def fetch(self):
+        today = helm("today", "--json")
+        due = helm("due", "--json")
+        blocks = today["plan"][0]["blocks"] if today.get("plan") else []
+        blocks = [b for b in blocks if not b.get("superseded")]
+        nexts = [(d["due"], f'{d["company"]} {d["kind"]}', d["title"]) for d in due if not d.get("done")]
+        nexts += [(d["due"], d["title"], d.get("due_note") or "") for d in today.get("uni", {}).get("deadlines", [])]
+        nexts.sort()
+        return {"blocks": blocks, "next": nexts[0] if nexts else None}
+
+    def blocks(self):
+        return self.data["blocks"] if self.data else []
+
+    def current(self):
+        """(block, seconds left) on now, else (next block, seconds until it)."""
+        now = datetime.now()
+        mins = now.hour * 60 + now.minute + now.second / 60
+        timed = [b for b in self.blocks() if b.get("at")]
+        on = [b for b in timed if minutes(b["at"]) <= mins < minutes(b["at"]) + b["hours"] * 60]
+        if on:
+            b = on[-1]
+            return b, True, (minutes(b["at"]) + b["hours"] * 60 - mins) * 60
+        later = [b for b in timed if minutes(b["at"]) > mins]
+        if later:
+            b = later[0]
+            return b, False, (minutes(b["at"]) - mins) * 60
+        return None, False, 0
+
+    def draw(self):
+        if self.data is None:
+            self.message(self.error or "asking helm…", RED if self.error else DIM)
+            return
+        w, y = self.w - 2, 0
+        block, on, secs = self.current()
+        if block:
+            start = block["at"]
+            end_m = minutes(start) + round(block["hours"] * 60)
+            span = f'{start}-{end_m // 60 % 24:02d}:{end_m % 60:02d}'
+            head = f'#{block["block_id"]} {block["project"]}'
+            self.text(1, y, fit(head, w - len(span) - 1), RED)
+            self.text(self.w - 1 - len(span), y, span, DIM)
+            y += 1
+            for line in wrap(block["task"], w, 3):
+                self.text(1, y, line, WHITE)
+                y += 1
+            if on:
+                total = block["hours"] * 3600
+                label = f" {hm(secs, seconds=True)} left"
+                self.bar(1, y, max(w - len(label), 1), 1 - secs / total if total else 1)
+                self.text(1 + max(w - len(label), 1), y, label, BRIGHT)
+            else:
+                self.text(1, y, f"starts in {hm(secs)}", GREY)
+            y += 2
+        else:
+            self.text(1, y, "nothing else timed today", DIM)
+            y += 2
+
+        floor = [b for b in self.blocks() if b.get("floor") and b.get("kind") != "event"]
+        done_h = sum(b["hours"] for b in floor if b.get("done"))
+        total_h = sum(b["hours"] for b in floor)
+        self.text(1, y, "floor ", DIM)
+        self.text(7, y, f"{done_h:g}/{total_h:g}h", GREEN if floor and done_h >= total_h else WHITE)
+        y += 1
+
+        rows = self.blocks()
+        ids = [b["block_id"] for b in rows]
+        if self.sel not in ids:
+            self.sel = block["block_id"] if block else (ids[0] if ids else None)
+        room = self.h - y - 3
+        start = 0
+        if self.sel in ids and ids.index(self.sel) >= room > 0:
+            start = ids.index(self.sel) - room + 1
+        for b in rows[start:start + max(room, 0)]:
+            picked = b["block_id"] == self.sel
+            bg = "#1a0808" if picked else None
+            if b.get("kind") == "event" or b.get("done") is None:
+                mark, mc = " · ", DIM
+            elif b["block_id"] in self.ticking:
+                mark, mc = "[~]", GREY
+            elif b.get("done"):
+                mark, mc = "[x]", GREEN
+            else:
+                mark, mc = "[ ]", RED if b.get("floor") else DIM
+            x = self.text(1, y, mark, mc, bg)
+            x = self.text(x + 1, y, (b.get("at") or "  -  "), DIM, bg)
+            colour = GREY if b.get("done") else WHITE if b.get("floor") else DIM
+            self.text(x + 1, y, fit(f'{b["project"]}  {b["task"]}', self.w - x - 2), colour, bg)
+            if picked:
+                for xx in range(self.w):
+                    ch, fg, _ = self.cells[y][xx]
+                    self.put(xx, y, ch, fg or DIM, bg)
+            y += 1
+
+        nxt = self.data.get("next")
+        if nxt:
+            days = (datetime.strptime(nxt[0], "%Y-%m-%d").date() - datetime.now().date()).days
+            when = "today" if days == 0 else "1d" if days == 1 else f"{days}d"
+            x = self.text(1, self.h - 2, "next due ", DIM)
+            x = self.text(x, self.h - 2, when + "  ", BRIGHT if days <= 2 else WHITE)
+            self.text(x, self.h - 2, fit(nxt[1], self.w - x - 1), GREY)
+        self.hints("j/k pick  x tick  r refresh")
+        if self.error:
+            self.text(1, self.h - 1, fit("helm: " + self.error, self.w - 2), RED)
+
+    def on_key(self, ch):
+        ids = [b["block_id"] for b in self.blocks()]
+        if ch in "jk" and ids:
+            i = ids.index(self.sel) if self.sel in ids else 0
+            self.sel = ids[max(0, min(len(ids) - 1, i + (1 if ch == "j" else -1)))]
+            self.wake()
+        elif ch == "x" and self.sel in ids:
+            b = next(b for b in self.blocks() if b["block_id"] == self.sel)
+            if b.get("done") is None:
+                return
+            self.ticking.add(b["block_id"])
+            args = ["plan", "tick", str(b["block_id"])] + (["--off"] if b.get("done") else [])
+
+            def tick():
+                try:
+                    helm(*args, parse=False)
+                finally:
+                    self.ticking.discard(b["block_id"])
+            self.later(tick)
+            desk("unfocus")
+        elif ch == "r":
+            self.poke()
+
+
+if __name__ == "__main__":
+    main(Now)

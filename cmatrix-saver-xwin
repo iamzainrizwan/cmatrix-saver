@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+# X11 chores for cmatrix-saver's kitty windows, which run under XWayland:
+#
+#   cmatrix-saver-xwin place CLASS [--cursor] [--fade SECS] "PID X Y"...
+#       Mutter can ignore kitty's --position (seen on GNOME 46 with a
+#       fractionally scaled monitor: every window landed on the same
+#       monitor, the primary's on top), so once each window is up it's
+#       fullscreened on the monitor at X,Y explicitly
+#       (_NET_WM_FULLSCREEN_MONITORS). --cursor gives each a blank pointer
+#       (kitty only hides it after the mouse has been still over a focused
+#       window, which a shortcut-launched one may never be). --fade keeps
+#       each window invisible until it's on its monitor, then fades it in.
+#   cmatrix-saver-xwin fade CLASS FROM TO SECS [PID...]
+#       Ramp the windows' opacity (text and all) from FROM to TO (0-1).
+#
+# Opacity is _NET_WM_WINDOW_OPACITY, which Mutter applies to X11 windows;
+# kitty's own background_opacity only fades the background, not the text.
+import ctypes, ctypes.util, os, re, subprocess, sys, time
+
+import gi
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkX11", "3.0")
+from gi.repository import Gdk, GdkX11  # noqa: E402
+
+FPS = 60
+
+
+class X:
+    def __init__(self):
+        self.lib = ctypes.cdll.LoadLibrary(ctypes.util.find_library("X11"))
+        self.lib.XOpenDisplay.restype = ctypes.c_void_p
+        self.lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        self.lib.XInternAtom.restype = ctypes.c_ulong
+        self.lib.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        self.lib.XChangeProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong,
+                                             ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+        self.lib.XFlush.argtypes = [ctypes.c_void_p]
+        self.dpy = self.lib.XOpenDisplay(None)
+        if not self.dpy:
+            raise SystemExit("no X display")
+        self.atom = self.lib.XInternAtom(self.dpy, b"_NET_WM_WINDOW_OPACITY", 0)
+
+    def opacity(self, xids, v):
+        val = (ctypes.c_ulong * 1)(int(max(0.0, min(1.0, v)) * 0xFFFFFFFF))
+        for xid in xids:
+            # 6 = XA_CARDINAL, 32-bit, 0 = PropModeReplace
+            self.lib.XChangeProperty(self.dpy, xid, self.atom, 6, 32, 0, val, 1)
+        self.lib.XFlush(self.dpy)
+
+    def ramp(self, xids, a, b, secs):
+        steps = max(int(secs * FPS), 1)
+        for i in range(steps + 1):
+            t = i / steps
+            e = 1 - (1 - t) ** 3 if b > a else t * t * t  # ease out going up, in going down
+            self.opacity(xids, a + (b - a) * e)
+            if i < steps:
+                time.sleep(secs / steps)
+
+
+def out(*cmd):
+    return subprocess.run(cmd, capture_output=True, text=True).stdout
+
+
+def windows(cls):
+    """(xid, pid, fullscreen) of each mapped window of class cls."""
+    found = []
+    tree = out("xwininfo", "-root", "-tree")
+    for xid in re.findall(r'^\s*(0x[0-9a-f]+) .*\("%s"' % re.escape(cls), tree, re.M):
+        props = out("xprop", "-id", xid, "_NET_WM_PID", "_NET_WM_STATE")
+        m = re.search(r"_NET_WM_PID\(CARDINAL\) = (\d+)", props)
+        if m:
+            found.append((int(xid, 16), int(m[1]), "_NET_WM_STATE_FULLSCREEN" in props))
+    return found
+
+
+def place(cls, args):
+    cursor = "--cursor" in args
+    fade = 0.0
+    if "--fade" in args:
+        fade = float(args[args.index("--fade") + 1])
+    specs = [a for a in args if re.fullmatch(r"\d+ -?\d+ -?\d+", a)]
+
+    Gdk.set_allowed_backends("x11")
+    disp = Gdk.Display.open(os.environ["DISPLAY"])
+    mons = {}
+    for i in range(disp.get_n_monitors()):
+        g = disp.get_monitor(i).get_geometry()
+        mons[g.x, g.y] = i
+    want = {}
+    for spec in specs:
+        pid, x, y = map(int, spec.split())
+        want[pid] = mons.get((x, y))
+    blank = Gdk.Cursor.new_for_display(disp, Gdk.CursorType.BLANK_CURSOR)
+    x11 = X() if fade else None
+    hidden, placed = set(), []
+
+    deadline = time.monotonic() + 10
+    while want and time.monotonic() < deadline:
+        time.sleep(0.03 if fade else 0.25)
+        for xid, pid, full in windows(cls):
+            if pid not in want:
+                continue
+            if fade and xid not in hidden:
+                x11.opacity([xid], 0)  # before Mutter has it fullscreen and on show
+                hidden.add(xid)
+            # mapped and managed: Mutter has applied --start-as fullscreen
+            if not full:
+                continue
+            mon = want.pop(pid)
+            win = GdkX11.X11Window.foreign_new_for_display(disp, xid)
+            if mon is not None:
+                win.fullscreen_on_monitor(mon)
+            if cursor:
+                win.set_cursor(blank)
+            disp.flush()
+            placed.append(xid)
+    if fade and hidden:
+        time.sleep(0.15)  # let the move to its monitor land first
+        x11.ramp(sorted(hidden), 0, 1, fade)
+
+
+def fade(cls, a, b, secs, pids):
+    pids = {int(p) for p in pids}
+    xids = [xid for xid, pid, _ in windows(cls) if not pids or pid in pids]
+    if xids:
+        X().ramp(xids, float(a), float(b), float(secs))
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1] == "place":
+            place(sys.argv[2], sys.argv[3:])
+        elif sys.argv[1] == "fade":
+            fade(sys.argv[2], *sys.argv[3:6], sys.argv[6:])
+        else:
+            raise IndexError
+    except IndexError:
+        sys.exit(__doc__ or "usage: cmatrix-saver-xwin place|fade CLASS ...")
