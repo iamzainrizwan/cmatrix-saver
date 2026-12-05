@@ -1,4 +1,8 @@
-# cmatrix-saver
+<p align="center">
+  <img src="assets/logo.svg" width="112" alt="cmatrix-saver logo">
+</p>
+
+<h1 align="center">cmatrix-saver</h1>
 
 A `cmatrix` screensaver for GNOME on Wayland, which has no screensaver hooks of
 its own.
