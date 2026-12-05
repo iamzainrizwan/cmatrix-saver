@@ -31,8 +31,8 @@ class Week(Panel):
             return
         start, days = self.data["start"], self.data["days"]
         today = date.today()
-        lw = 6
-        cw = max((self.w - lw - 1) // 7, 3)
+        cw = max((self.w - 7) // 7, 3)
+        lw = 6 + max(self.w - 7 - 7 * cw, 0) // 2  # spare columns split either side of the grid
         ch = max(min((self.h - 2) // 3, 4), 1)
         for i, d in enumerate(DAYS):
             self.text(lw + i * cw + (cw - 1 - 3) // 2, 0, d, BRIGHT if i == today.weekday() else DIM)

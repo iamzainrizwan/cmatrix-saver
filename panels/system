@@ -70,16 +70,19 @@ class System(Panel):
             self.rx, self.tx = (rx - prx) / (now - pt), (tx - ptx) / (now - pt)
         self.net_prev = ((rx, tx), now)
 
-    def row(self, y, label, frac, value):
+    VW = 6  # the value column, right-aligned against the edge
+
+    def row(self, y, label, frac, value, colour=None, vcolour=WHITE):
         self.text(1, y, f"{label:<5}", DIM)
-        bw = max(self.w - 8 - 10, 4)
-        self.bar(7, y, bw, frac, BRIGHT if frac > 0.85 else RED)
-        self.text(8 + bw, y, fit(value, self.w - 9 - bw), WHITE)
+        bw = max(self.w - 7 - self.VW - 2, 4)
+        self.bar(7, y, bw, frac, colour or (BRIGHT if frac > 0.85 else RED))
+        value = fit(value, self.VW)
+        self.text(self.w - 1 - len(value), y, value, vcolour)
 
     def draw(self):
         self.sample()
         y = 0
-        self.row(y, "cpu", self.cpu, f"{self.cpu * 100:3.0f}%")
+        self.row(y, "cpu", self.cpu, f"{self.cpu * 100:.0f}%")
         y += 1
         mem = dict(l.split(":", 1) for l in read("/proc/meminfo").splitlines())
         total = int(mem["MemTotal"].split()[0])
@@ -95,11 +98,9 @@ class System(Panel):
             pct, status = read(b + "/capacity"), read(b + "/status")
             if pct:
                 charging = status in ("Charging", "Full", "Not charging")
-                self.text(1, y, "bat", DIM)
-                bw = max(self.w - 18, 4)
-                self.bar(7, y, bw, int(pct) / 100,
-                         GREEN if charging else BRIGHT if int(pct) <= 20 else RED)
-                self.text(8 + bw, y, f"{pct}%", GREEN if charging else WHITE)
+                self.row(y, "bat", int(pct) / 100, f"{pct}%",
+                         GREEN if charging else BRIGHT if int(pct) <= 20 else RED,
+                         GREEN if charging else WHITE)
                 y += 1
                 break
         y += 1

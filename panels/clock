@@ -27,7 +27,7 @@ class Clock(Panel):
         scramble = [t < 1 and c != ":" and i >= int(t * len(s)) for i, c in enumerate(s)]
         # fast frames while it decrypts, then back to once a second
         self.TICK = 0.05 if any(scramble) else 1.0
-        under = self.digits(s, self.h - 2, RED, scramble)
+        under = self.digits(s, self.h, RED, scramble, below=2)
         date = time.strftime("%a %d %b", now).lower()
         sec = time.strftime(":%S", now)
         x = (self.w - len(date) - len(sec) - 2) // 2

@@ -19,18 +19,28 @@
 #   [panels.ambient]       # settings a panel reads for itself
 #   scene = "life"
 #
+#   [keys]                 # keys that show / hide panels (btop-style)
+#   1 = "now"
+#   a = ["clock", "calendar", "ambient", "cava"]
+#
+# Hidden panels keep running in a hidden tmux window, so they come back as
+# they were; which are hidden is kept in ~/.local/state/cmatrix-saver/.
 # Panels are executables in panels/ next to this script, then
 # ~/.config/cmatrix-saver/panels/ (same name overrides). Each draws into its
 # pane; see panels/_panel.py. Keys while the desk has focus: tab / shift-tab
-# move between panels, esc hands focus back, M moves the desk to the next
-# monitor, ? lists the keys; everything else goes to the panel.
-import os, shutil, subprocess, sys, tomllib
+# move between panels, the [keys] keys show and hide them, esc hands focus
+# back, M moves the desk to the next monitor, ? lists the keys; everything
+# else goes to the panel.
+import json, os, shutil, subprocess, sys, tomllib
 
 SELF = os.path.realpath(__file__)
 CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "cmatrix-saver")
 CONF = os.path.join(CONF_DIR, "desk.toml")
 SERVER = "cmatrix-saver-desk"
 SAVER = shutil.which("cmatrix-saver") or os.path.expanduser("~/.local/bin/cmatrix-saver")
+HIDDEN = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+                      "cmatrix-saver", "desk-hidden.json")
+MAIN = "desk:main"  # the window the grid is in; hidden panels get windows of their own
 
 DEFAULT = [
     {"height": 45, "cells": ["now:34", "countdown*3/media*2:26", "deadlines/uni:40"]},
@@ -39,16 +49,61 @@ DEFAULT = [
 ]
 
 
-def rows():
+DEFAULT_KEYS = {
+    "1": "now", "2": "countdown", "3": "media", "4": "deadlines", "5": "uni",
+    "6": "week", "7": "leetcode", "8": "system", "9": "git", "0": "claude",
+    "a": ["clock", "calendar", "ambient", "cava"],
+}
+# btop-style superscript keys in the titles (no superscript q)
+SUPER = str.maketrans("0123456789abcdefghijklmnoprstuvwxyz",
+                      "⁰¹²³⁴⁵⁶⁷⁸⁹ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ")
+
+
+def conf():
     try:
         with open(CONF, "rb") as f:
-            got = tomllib.load(f).get("row")
-        if got:
-            return got
+            return tomllib.load(f)
     except (OSError, ValueError) as e:
         if not isinstance(e, FileNotFoundError):
-            print(f"desk.toml: {e}; using the default layout", file=sys.stderr)
-    return DEFAULT
+            print(f"desk.toml: {e}; using the defaults", file=sys.stderr)
+    return {}
+
+
+def rows():
+    return conf().get("row") or DEFAULT
+
+
+def keys():
+    """key -> [panel names] it shows / hides."""
+    got = conf().get("keys") or DEFAULT_KEYS
+    return {str(k): [v] if isinstance(v, str) else list(v) for k, v in got.items()}
+
+
+def hidden():
+    try:
+        with open(HIDDEN) as f:
+            return set(json.load(f))
+    except (OSError, ValueError):
+        return set()
+
+
+def save_hidden(names):
+    os.makedirs(os.path.dirname(HIDDEN), exist_ok=True)
+    with open(HIDDEN, "w") as f:
+        json.dump(sorted(names), f)
+
+
+def prune(node, gone):
+    """node without the panels in gone; None if nothing's left of it."""
+    if isinstance(node, str):
+        return None if node in gone else node
+    kids = [(w, c) for w, c in ((w, prune(c, gone)) for w, c in node[1]) if c is not None]
+    return (node[0], kids) if kids else None
+
+
+def shown():
+    """The tree of panels showing (all of them if everything was hidden)."""
+    return prune(tree(), hidden()) or tree()
 
 
 def weighted(spec, sep):
@@ -112,8 +167,8 @@ def checksum(s):
     return f"{csum:04x}"
 
 
-def layout_string(w, h, pane_ids):
-    body = layout(tree(), w, h, ids=iter(pane_ids))
+def layout_string(w, h, pane_ids, node=None):
+    body = layout(node or shown(), w, h, ids=iter(pane_ids))
     return f"{checksum(body)},{body}"
 
 
@@ -155,18 +210,71 @@ def quote(s):
     return "'" + s.replace("'", "'\\''") + "'"
 
 
-def pane_ids():
-    return [l for l in tmux("list-panes", "-t", "desk", "-F", "#{pane_id}").split() if l]
+def pane_ids(target=MAIN):
+    return [l for l in tmux("list-panes", "-t", target, "-F", "#{pane_id}").split() if l]
+
+
+def panes():
+    """panel name -> (pane id, in the grid?) for every panel's pane."""
+    out = {}
+    for line in tmux("list-panes", "-s", "-t", "desk", "-F", "#{pane_id} #{window_name} #{@panel}").splitlines():
+        pid, win, *name = line.split()
+        if name:
+            out[name[0]] = (pid, win == "main")
+    return out
+
+
+def size():
+    got = tmux("display", "-p", "-t", MAIN, "#{window_width} #{window_height}").split()
+    return tuple(map(int, got)) if len(got) == 2 else None
+
+
+def arrange():
+    """Move panes in and out of the grid to match what's hidden, then put
+    them in the order the layout fills its cells in."""
+    want = leaves(shown())
+    have = panes()
+    for name, (pid, in_grid) in have.items():
+        if in_grid and name not in want:
+            tmux("break-pane", "-d", "-s", pid, "-n", "hidden", check=False)
+    for name in want:
+        pid, in_grid = have.get(name, (None, True))
+        if pid and not in_grid:
+            # into the biggest pane, which has the room to split
+            best = max((tuple(map(int, l.split())) for l in
+                        tmux("list-panes", "-t", MAIN, "-F", "#{pane_width} #{pane_height} #{s/%//:pane_id}")
+                        .splitlines()), key=lambda p: p[0] * p[1])
+            tmux("join-pane", "-d", "-h" if best[0] > 2.5 * best[1] else "-v",
+                 "-s", pid, "-t", f"%{best[2]}", check=False)
+    order = [have[n][0] for n in want if n in have]
+    for i, pid in enumerate(order):
+        cur = pane_ids()
+        if i < len(cur) and cur[i] != pid:
+            tmux("swap-pane", "-d", "-s", pid, "-t", cur[i], check=False)
+    relayout()
 
 
 def relayout():
-    size = tmux("display", "-p", "-t", "desk", "#{window_width} #{window_height}").split()
-    if len(size) != 2:
+    wh = size()
+    want = leaves(shown())
+    ids = pane_ids()
+    names = {pid: n for n, (pid, _) in panes().items()}
+    if wh and [names.get(i) for i in ids] == want:
+        tmux("select-layout", "-t", MAIN, layout_string(*wh, [i.lstrip("%") for i in ids]), check=False)
+
+
+def toggle(key):
+    """Show the key's panels if they're all hidden, else hide them."""
+    names = keys().get(key)
+    if not names:
         return
-    w, h = map(int, size)
-    ids = [p.lstrip("%") for p in pane_ids()]
-    if len(ids) == len(leaves(tree())):
-        tmux("select-layout", "-t", "desk", layout_string(w, h, ids), check=False)
+    gone = hidden()
+    gone = gone - set(names) if set(names) <= gone else gone | set(names)
+    if not prune(tree(), gone):
+        tmux("display-message", "-d", "1500", "that's the last panel showing", check=False)
+        return
+    save_hidden(gone)
+    arrange()
 
 
 HELP = [("tab  s-tab", "next / previous panel"), ("esc", "hand focus back"),
@@ -177,7 +285,10 @@ HELP = [("tab  s-tab", "next / previous panel"), ("esc", "hand focus back"),
 
 def help_():
     print("\033[?25l")
-    for k, v in HELP:
+    gone = hidden()
+    toggles = [(k, " ".join(("\033[38;2;68;68;68m" + n + "\033[0m") if n in gone else n for n in v))
+               for k, v in keys().items()]
+    for k, v in [("show / hide", "")] + toggles + [("", "")] + HELP:
         print(f"  \033[1;38;2;204;34;34m{k:<11}\033[0m {v}" if k else "")
     print("\n  \033[38;2;102;102;102many key closes this list\033[0m", end="", flush=True)
     import termios, tty, select
@@ -192,13 +303,15 @@ def help_():
 
 def build():
     names = leaves(tree())
+    keyof = {n: k for k, ns in reversed(list(keys().items())) for n in ns}
     tmux("kill-server", check=False)
     # A big virtual window to split in (fourteen panes don't fit the small
     # window kitty opens with); it shrinks to kitty's size on attach, and
     # the client-resized hook lays the panels out for that size.
     border_red = "#cc2222"
     me = SELF  # no spaces: tmux parses the hook commands
-    tmux("-f", "/dev/null", "new-session", "-d", "-s", "desk", "-x", "400", "-y", "150", "sleep infinity")
+    tmux("-f", "/dev/null", "new-session", "-d", "-s", "desk", "-n", "main", "-x", "400", "-y", "150",
+         "sleep infinity")
     opts = [
         ("-s", "escape-time", "0"), ("-s", "focus-events", "on"),
         ("-s", "default-terminal", "xterm-256color"), ("-as", "terminal-overrides", ",xterm-256color:RGB"),
@@ -209,8 +322,10 @@ def build():
         ("-g", "pane-border-status", "top"),
         ("-g", "pane-border-style", "fg=#222222,bg=#000000"),
         ("-g", "pane-active-border-style", "#{?@focused,fg=" + border_red + ",fg=#222222},bg=#000000"),
+        # the title, after its toggle key in superscript like btop's
         ("-g", "pane-border-format",
-         "#{?#{&&:#{pane_active},#{@focused}},#[fg=#000000 bg=#cc2222 bold],#[fg=#882222]} #{pane_title} "),
+         "#{?#{&&:#{pane_active},#{@focused}},#[fg=#000000 bg=#cc2222 bold] #{@key}#{pane_title} ,"
+         "#[fg=#ff4444] #{@key}#[fg=#882222]#{pane_title} }"),
     ]
     for scope, name, value in opts:
         tmux("set", scope, name, value)
@@ -225,9 +340,11 @@ def build():
         # setsid: `desk next` closes this very tmux server on its way
         "Escape": ["run-shell", "-b", f"setsid -f {quote(SAVER)} desk unfocus"],
         "M": ["run-shell", "-b", f"setsid -f {quote(SAVER)} desk next"],
-        "?": ["display-popup", "-E", "-w", "52", "-h", "15", "-b", "single", "-S", "fg=#444444",
-              "-s", "bg=#000000,fg=#e0e0e0", f"{me} help"],
+        "?": ["display-popup", "-E", "-w", "60", "-h", str(len(HELP) + len(keys()) + 6), "-b", "single",
+              "-S", "fg=#444444", "-s", "bg=#000000,fg=#e0e0e0", f"{me} help"],
     }
+    for key in keys():
+        binds[key] = ["run-shell", "-b", f"{me} toggle {quote(key)}"]
     for key, cmd in binds.items():
         tmux("bind", "-n", key, *cmd)
     # one placeholder pane per panel, each split off the biggest so far
@@ -238,11 +355,16 @@ def build():
         direction = "-h" if best[0] > 2.5 * best[1] else "-v"
         tmux("split-window", "-d", direction, "-t", f"%{best[2]}", "sleep infinity")
     ids = pane_ids()
-    tmux("select-layout", "-t", "desk", layout_string(400, 150, [i.lstrip("%") for i in ids]))
+    tmux("select-layout", "-t", MAIN, layout_string(400, 150, [i.lstrip("%") for i in ids], tree()))
     # select-layout fills cells in pane order, so the nth pane is the nth panel
     for pid, name in zip(pane_ids(), names):
         tmux("respawn-pane", "-k", "-t", pid, panel_cmd(name))
         tmux("select-pane", "-t", pid, "-T", name)
+        tmux("set", "-p", "-t", pid, "@panel", name)
+        key = keyof.get(name, "")
+        sup = key.translate(SUPER)
+        tmux("set", "-p", "-t", pid, "@key", sup if len(sup) == 1 and sup != key else f"{key} " if key else "")
+    arrange()  # the ones hidden last time go
     tmux("select-pane", "-t", pane_ids()[0])
 
 
@@ -250,12 +372,14 @@ if __name__ == "__main__":
     arg = sys.argv[1] if len(sys.argv) > 1 else ""
     if arg == "relayout":
         relayout()
+    elif arg == "toggle":
+        toggle(sys.argv[2])
     elif arg == "panels":
         print("\n".join(panels()))
     elif arg == "help":
         help_()
     elif arg == "layout":  # debugging: the layout string for W H
-        print(layout_string(int(sys.argv[2]), int(sys.argv[3]), range(len(leaves(tree())))))
+        print(layout_string(int(sys.argv[2]), int(sys.argv[3]), range(len(leaves(shown())))))
     else:
         build()
         # kitty opens with a see-through background so its first, empty

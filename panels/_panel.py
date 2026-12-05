@@ -245,20 +245,22 @@ class Panel(Scene):
                         self.put(x + px * 2 + 1, y + ty, ch, fg)
             x += len(rows[0]) * 2 + 2
 
-    def digits(self, s, room, fg=RED, scramble=None):
-        """s as big as fits, centred in rows 0..room-1: FONT blocks, else
-        half blocks, else plain text. Returns the row under it."""
-        scale = big_scale(s, self.w - 2, room)
+    def digits(self, s, room, fg=RED, scramble=None, below=0):
+        """s as big as fits in rows 0..room-1 with `below` rows left under
+        it (a label), digits and label centred together: FONT blocks, else
+        half blocks, else plain text. Returns the first row under the digits."""
+        scale = big_scale(s, self.w - 2, room - below)
         bw, bh = big_size(s, scale)
-        if bw <= self.w - 2 and bh <= room:
-            top = max((room - bh) // 2, 0)
+        if bw <= self.w - 2 and bh + below <= room:
+            top = max((room - bh - below) // 2, 0)
             self.big((self.w - bw) // 2, top, s, scale, fg, scramble)
             return top + bh
-        if bw <= self.w - 2 and room >= 3:
-            top = max((room - 3) // 2, 0)
-            self.half((self.w - bw) // 2, top, s, fg)
+        half_w = big_size(s, 1)[0]
+        if half_w <= self.w - 2 and 3 + below <= room:
+            top = max((room - 3 - below) // 2, 0)
+            self.half((self.w - half_w) // 2, top, s, fg)
             return top + 3
-        top = max((room - 1) // 2, 0)
+        top = max((room - 1 - below) // 2, 0)
         self.centre(top, s, fg)
         return top + 1
 
@@ -291,7 +293,10 @@ class Panel(Scene):
 
     def run(self):
         while True:
-            if self.resized:
+            # the size, checked every tick as well as on SIGWINCH: one that
+            # lands mid-startup is easy to lose, and a panel is cheap to measure
+            cols, rows = os.get_terminal_size()
+            if self.resized or (max(cols, 8), max(rows, 4)) != (self.w, self.h):
                 self.resized = False
                 self.measure()
             now = time.monotonic()

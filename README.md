@@ -223,6 +223,15 @@ While the desk has the keyboard: `tab` / `shift-tab` move between panels (the
 active one's title lights up), `esc` hands the keyboard back, `M` moves it to
 the next monitor and `?` lists the keys. Other keys go to the panel.
 
+Like btop, keys show and hide panels, and each title starts with its key
+(`¹now`). By default `1`-`9` and `0` are now, countdown, media, deadlines, uni,
+week, leetcode, system, git and claude, and `a` is the ambient four together
+(clock, calendar, ambient, cava). The rest of the grid closes up around what's
+hidden. A hidden panel keeps running in the background, so it comes back as it
+was, and what's hidden is remembered across restarts
+(`~/.local/state/cmatrix-saver/desk-hidden.json`). Number keys don't reach the
+ambient scene as speed keys any more.
+
 | panel | shows | keys |
 |---|---|---|
 | `now` | the helm block on now and the time left in it, today's blocks and ticks, floor hours, the next deadline | `j`/`k` pick, `x` tick (then focus goes back) |
@@ -267,6 +276,12 @@ scene = "random"        # or a scene's name
 
 [panels.git]
 repos = ["~/repos/*", "~/vault", "~/rice", "~/uni-git"]
+
+[keys]                  # a key shows / hides one panel or a list of them
+1 = "now"
+2 = "countdown"
+# ... 3-0 as above
+a = ["clock", "calendar", "ambient", "cava"]
 ```
 
 A panel is any executable in `~/.config/cmatrix-saver/panels/` (or `panels/`

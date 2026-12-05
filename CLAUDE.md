@@ -24,6 +24,11 @@ straight to main, no PRs or worktree branches left behind.
 - `cmatrix-saver-xwin` places windows on their monitor and fades them (`_NET_WM_WINDOW_OPACITY`, the
   whole window, text included). Test GUI changes with `bin/desk-test` (headless shell, fake systemd so
   XWayland starts), never on the live monitors.
+- A copy install (`./install.sh`, the default) puts scenes, sources and panels in `~/.config/cmatrix-saver/`,
+  and those override the repo's: re-run the installer before testing the desk from the repo, or you're
+  looking at the old panels.
+- Panel toggles (btop-style keys, `[keys]` in `desk.toml`) park hidden panes in their own tmux windows
+  (`break-pane` / `join-pane`), then `swap-pane` them into the order `select-layout` fills its cells in.
 - `pgrep -f` patterns for the windows are anchored to `kitty`: a bare `--class cmatrix-saver` also
   matches any shell whose command line mentions it.
 

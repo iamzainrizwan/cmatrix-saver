@@ -312,6 +312,11 @@ def main(scene_class):
     signal.signal(signal.SIGWINCH, on_winch)
     signal.signal(signal.SIGTERM, bye)
     signal.signal(signal.SIGHUP, bye)
+    # a resize between measuring and the handler going in was ignored
+    # (SIGWINCH's default), which left the scene the wrong size for good
+    cols, rows = os.get_terminal_size()
+    if (max(cols, 8), max(rows, 4)) != (scene.w, scene.h):
+        scene.resized = True
     try:
         tty.setcbreak(fd)
         scene.run()

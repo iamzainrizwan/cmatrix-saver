@@ -76,7 +76,8 @@ class Countdown(Panel):
         s = hm(left, seconds=True) if left < 3600 else hm(left)
         flash = rang and int(time.time() * 2) % 2 == 0
         colour = BRIGHT if flash else "#331010" if rang else RED if running else DEEP
-        y = min(self.digits(s, self.h - 3, colour) + 1, self.h - 2)
+        # the bottom row is the key hints
+        y = min(self.digits(s, self.h - 1, colour, below=2) + 1, self.h - 2)
         if rang and self.st["block"] and not self.st["ticked"]:
             self.centre(y, f'time. tick {self.st["label"]}?  y / n', BRIGHT)
         elif rang:
