@@ -264,8 +264,11 @@ desk_open() {
 }
 
 desk_close() {
+  # the panels encrypt out (a reverse of the opening sweep), then the black
+  # window fades
+  "$DESK" outro 2>/dev/null
   # shellcheck disable=SC2086 # one pid per word
-  "$XWIN" fade cmatrix-saver-desk 1 0 0.3 $1 2>/dev/null
+  "$XWIN" fade cmatrix-saver-desk 1 0 0.25 $1 2>/dev/null
   # shellcheck disable=SC2086
   kill $1 2>/dev/null
 }

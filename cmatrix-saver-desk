@@ -319,6 +319,129 @@ def scene(step):
         f.write(str(step))
     subprocess.run(["pkill", "-TERM", "-P", loop], check=False)
 
+# -- closing: the opening's sweep in reverse ---------------------------------
+# `outro` freezes every panel in the grid (SIGSTOP, so what's on screen
+# holds still), reads what each pane shows, and encrypts it
+# out by writing straight to the panes' ttys: a sweep from the bottom right
+# back to the top left, each lit cell scrambling into glyphs and going dark.
+# It returns once the grid is black, for the window fade (cmatrix-saver's
+# desk_close) to finish; the panels stay frozen until the desk closes.
+OUTRO_SWEEP = 0.65    # seconds the sweep takes to cross the desk
+OUTRO_FLICKER = 0.25  # seconds a cell scrambles before it goes dark
+GLYPHS = "01#$%&@*+=<>/\\|[]{}?!~^"
+
+
+def outro():
+    import random, signal
+    got = size()
+    if not got:
+        return
+    w, h = got
+    panes = [l.split() for l in tmux("list-panes", "-t", MAIN, "-F",
+                                     "#{pane_id} #{pane_pid} #{pane_tty} #{pane_left} #{pane_top}",
+                                     check=False).splitlines()]
+    # everything in each pane's session but its shell: tmux sees its own
+    # child stop and sends the group SIGCONT, but it doesn't watch the rest
+    sids = {p[1] for p in panes}
+    for line in subprocess.run(["ps", "-e", "-o", "pid=,sid="], capture_output=True, text=True).stdout.splitlines():
+        pid, sid = line.split()
+        if sid in sids and pid != sid:
+            try:
+                os.kill(int(pid), signal.SIGSTOP)
+            except OSError:
+                pass
+    cells, ttys = [], {}
+    t0 = time.time() + 0.03
+    for pane, _, tty, x0, y0 in panes:
+        try:
+            ttys[tty] = os.open(tty, os.O_WRONLY | os.O_NOCTTY)
+        except OSError:
+            continue
+        x0, y0 = int(x0), int(y0)
+        rows = parse_capture(tmux("capture-pane", "-p", "-e", "-N", "-t", pane, check=False).rstrip("\n"))
+        for y, row in enumerate(rows):
+            for x, (ch, _, has_bg) in enumerate(row):
+                if ch == "" or (ch == " " and not has_bg):
+                    continue
+                d = ((x0 + x) / w + (y0 + y) / h) / 2
+                at = t0 + (1 - d) * OUTRO_SWEEP * 0.8 + random.random() * OUTRO_SWEEP * 0.2
+                cells.append([tty, x, y, at, False])
+    # the borders and titles go dark over the sweep's second half
+    global T0
+    T0 = t0 + OUTRO_SWEEP * 0.5
+    import threading
+    borders = threading.Thread(target=intro, args=(True,), daemon=True)
+    borders.start()
+    deep, bright = (85, 21, 21), (255, 68, 68)
+    while cells:
+        now = time.time()
+        out = {}
+        for c in cells:
+            tty, x, y, at, _ = c
+            if now >= at + OUTRO_FLICKER:
+                out.setdefault(tty, []).append(f"\033[{y + 1};{x + 1}H\033[0m ")
+                c[4] = True
+            elif now >= at:
+                t = (now - at) / OUTRO_FLICKER
+                r, g, b = (round(a + (z - a) * t) for a, z in zip(bright, deep))
+                out.setdefault(tty, []).append(
+                    f"\033[{y + 1};{x + 1}H\033[0;38;2;{r};{g};{b}m{random.choice(GLYPHS)}")
+        for tty, parts in out.items():
+            try:
+                os.write(ttys[tty], "".join(parts).encode())
+            except OSError:
+                pass
+        cells = [c for c in cells if not c[4]]
+        time.sleep(0.03)
+    for fd in ttys.values():
+        os.close(fd)
+    borders.join(2)
+
+
+def parse_capture(text):
+    """capture-pane -e output -> rows of (char, sgr) cells; sgr is the
+    escape that sets the cell's colours, "" for plain."""
+    import re, unicodedata
+    rows = []
+    for line in text.split("\n"):
+        row, fg, bg, attrs = [], "", "", ""
+        for part in re.split(r"(\x1b\[[0-9;:]*m)", line):
+            if part.startswith("\x1b["):
+                ps = part[2:-1].split(";") if part[2:-1] else ["0"]
+                i = 0
+                while i < len(ps):
+                    p = ps[i]
+                    if p in ("", "0"):
+                        fg = bg = attrs = ""
+                    elif p in ("38", "48"):
+                        if i + 1 < len(ps) and ps[i + 1] == "2":
+                            spec, i = ";".join(ps[i:i + 5]), i + 4
+                        else:
+                            spec, i = ";".join(ps[i:i + 3]), i + 2
+                        fg, bg = (spec, bg) if p == "38" else (fg, spec)
+                    elif p == "39":
+                        fg = ""
+                    elif p == "49":
+                        bg = ""
+                    elif p.isdigit() and (30 <= int(p) <= 37 or 90 <= int(p) <= 97):
+                        fg = p
+                    elif p.isdigit() and (40 <= int(p) <= 47 or 100 <= int(p) <= 107):
+                        bg = p
+                    else:
+                        attrs = (attrs + ";" + p).lstrip(";")
+                    i += 1
+                continue
+            sgr = ";".join(x for x in (attrs, fg, bg) if x)
+            for ch in part:
+                if row and unicodedata.combining(ch):
+                    row[-1] = (row[-1][0] + ch, row[-1][1], row[-1][2])
+                    continue
+                row.append((ch, sgr, bool(bg)))
+                if unicodedata.east_asian_width(ch) in "WF":
+                    row.append(("", sgr, bool(bg)))
+        rows.append(row)
+    return rows
+
 
 def key(k, armed):
     """A toggle key: jump to its panel if \\ came just before, else toggle."""
@@ -362,13 +485,13 @@ BORDER = {"@bd": "#222222", "@tk": "#ff4444", "@tt": "#882222"}  # border, title
 T0 = time.time()
 
 
-def intro():
+def intro(down=False):
     """Fade the borders and titles up from black, a beat before the panels'
-    sweep starts."""
+    sweep starts (or, down, back to black as they encrypt out)."""
     time.sleep(max(T0 - time.time(), 0))
     steps = 12
     for i in range(1, steps + 1):
-        t = i / steps
+        t = 1 - i / steps if down else i / steps
         for opt, final in BORDER.items():
             rgb = [round(int(final[k:k + 2], 16) * t) for k in (1, 3, 5)]
             tmux("set", "-g", opt, "#%02x%02x%02x" % tuple(rgb), check=False)
@@ -467,6 +590,8 @@ if __name__ == "__main__":
         relayout()
     elif arg == "toggle":
         toggle(sys.argv[2])
+    elif arg == "outro":
+        outro()
     elif arg == "scene":
         scene(int(sys.argv[2]))
     elif arg == "key":  # a toggle key, and when \ was last pressed

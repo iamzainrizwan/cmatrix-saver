@@ -208,7 +208,9 @@ It reads the calendars ticked in GNOME Calendar's list. To narrow that, set
 one monitor while you work, holding a grid of panels in the saver's reds. It
 fades in and out, and it never takes the keyboard by itself. As it opens, the
 borders come up out of black and the panels decrypt in, a sweep of scrambled
-glyphs from the top left to the bottom right. It works as one
+glyphs from the top left to the bottom right. Closing runs it backwards: the
+panels freeze and encrypt out from the bottom right, the borders go dark, and
+the black window fades. It works as one
 key to open or close it and one to focus it:
 
 ```sh
