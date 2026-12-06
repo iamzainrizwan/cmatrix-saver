@@ -226,8 +226,8 @@ windows. When the idle saver comes up it covers the desk's monitor too, and
 the desk is back when it closes.
 
 While the desk has the keyboard: `tab` / `shift-tab` move between panels (the
-active one's title lights up), `\` then a panel's key (below) jumps straight
-to that panel, showing it first if it's hidden, `esc` hands the keyboard back, `M` moves it to
+active one's title lights up), `\` then a panel's key (below, within 3 s)
+jumps straight to that panel, showing it first if it's hidden, `esc` hands the keyboard back, `M` moves it to
 the next monitor and `?` lists the keys. Other keys go to the panel.
 
 Like btop, keys show and hide panels, and each title starts with its key

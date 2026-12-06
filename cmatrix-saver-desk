@@ -296,6 +296,22 @@ def jump(key):
     tmux("select-pane", "-t", pids[(pids.index(cur) + 1) % len(pids)] if cur in pids else pids[0])
 
 
+JUMP_SECS = 3
+
+
+def key(k, armed):
+    """A toggle key: jump to its panel if \\ came just before, else toggle."""
+    try:
+        recent = time.time() - float(armed) <= JUMP_SECS
+    except ValueError:
+        recent = False
+    if recent:
+        tmux("set", "-g", "@jump", "0", check=False)
+        jump(k)
+    else:
+        toggle(k)
+
+
 HELP = [("tab  s-tab", "next / previous panel"), ("\\ key", "jump to that key's panel (shows it if hidden)"),
         ("esc", "hand focus back"),
         ("M", "move to the next monitor"), ("?", "this list"),
@@ -383,12 +399,15 @@ def build():
         "?": ["display-popup", "-E", "-w", "60", "-h", str(len(HELP) + len(keys()) + 6), "-b", "single",
               "-S", "fg=#444444", "-s", "bg=#000000,fg=#e0e0e0", f"{me} help"],
     }
-    # \ then a toggle key jumps to that panel instead (any other key cancels)
-    binds["\\"] = ["switch-client", "-T", "jump", "\\;",
+    # \ then a toggle key jumps to that panel instead. Not a key table: tmux
+    # leaves one on any mouse motion or focus change, and the key would
+    # toggle. \ stamps @jump with the time; a toggle key inside JUMP_SECS of
+    # it jumps (see key()), and Escape disarms it.
+    binds["\\"] = ["set", "-gF", "@jump", "#{client_activity}", "\\;",
                     "display-message", "-d", "1500", "jump to: press a panel's key"]
+    binds["Escape"] = ["set", "-g", "@jump", "0", "\\;"] + binds["Escape"]
     for key in keys():
-        binds[key] = ["run-shell", "-b", f"{me} toggle {quote(key)}"]
-        tmux("bind", "-T", "jump", key, "run-shell", "-b", f"{me} jump {quote(key)}")
+        binds[key] = ["run-shell", "-b", f"{me} key {quote(key)} #{{@jump}}"]
     for key, cmd in binds.items():
         tmux("bind", "-n", key, *cmd)
     # one placeholder pane per panel, each split off the biggest so far
@@ -421,8 +440,8 @@ if __name__ == "__main__":
         relayout()
     elif arg == "toggle":
         toggle(sys.argv[2])
-    elif arg == "jump":
-        jump(sys.argv[2])
+    elif arg == "key":  # a toggle key, and when \ was last pressed
+        key(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "0")
     elif arg == "panels":
         print("\n".join(panels()))
     elif arg == "help":
