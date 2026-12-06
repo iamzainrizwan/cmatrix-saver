@@ -2,7 +2,10 @@
 # desk panel: a saver scene in a tile. Which one: the first argument, or
 # [panels.ambient] scene in desk.toml, or "random" (any installed scene but
 # cmatrix and pipes, which want the whole screen); a scene that exits starts
-# again. Keys reach the scene when its pane is focused (1-9 speed, c colour).
+# again. Keys reach the scene when its pane is focused (1-9 speed, c colour),
+# except n / p: the desk catches those (`cmatrix-saver-desk scene`), drops a
+# step in $RUN/desk-ambient-step and stops the scene, and this starts the
+# next / previous one in name order.
 here=$(dirname "$(readlink -f "$0")")
 scene=${1:-$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from _panel import config; print(config("ambient").get("scene", "random"))' "$here")}
 
@@ -15,7 +18,30 @@ paths() {
   done
 }
 
+run=${CMATRIX_SAVER_RUN:-${XDG_RUNTIME_DIR:-/tmp}/cmatrix-saver-$UID}
+mkdir -p "$run"
+rm -f "$run/desk-ambient-step"
+echo $$ >"$run/desk-ambient.pid"  # the desk stops the scene, this loop's child
+
+# scene names to cycle through: one per name (the config dir's copy wins),
+# in order, cmatrix and pipes left out as for random
+names() {
+  paths | sed 's|.*/||' | grep -vx -e cmatrix -e pipes | sort -u
+}
+
 while :; do
+  if [[ -f $run/desk-ambient-step ]]; then
+    step=$(<"$run/desk-ambient-step")
+    rm -f "$run/desk-ambient-step"
+    mapfile -t ring < <(names)
+    if ((${#ring[@]})); then
+      i=-1
+      for j in "${!ring[@]}"; do [[ ${ring[j]} == "$current" ]] && i=$j; done
+      ((i < 0 && step < 0)) && i=0
+      scene=${ring[(i + step + ${#ring[@]}) % ${#ring[@]}]}
+      tmux display-message -d 1200 "ambient: $scene" 2>/dev/null
+    fi
+  fi
   case $scene in
   cmatrix) cmd=(cmatrix -b -u 5 -C red) ;;
   random | '')
@@ -25,6 +51,7 @@ while :; do
     ;;
   *) cmd=("$(paths | grep "/$scene\$" | tail -1)") ;;
   esac
+  current=${cmd[0]##*/}
   [[ -n ${cmd[0]} ]] && "${cmd[@]}"
-  sleep 1
+  [[ -f $run/desk-ambient-step ]] || sleep 1
 done

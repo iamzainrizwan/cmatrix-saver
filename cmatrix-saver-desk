@@ -297,6 +297,21 @@ def jump(key):
 
 
 JUMP_SECS = 3
+RUN = os.environ.get("CMATRIX_SAVER_RUN") or "%s/cmatrix-saver-%d" % (
+    os.environ.get("XDG_RUNTIME_DIR", "/tmp"), os.getuid())
+
+
+def scene(step):
+    """The ambient panel's next (step 1) or previous (-1) scene: leave the
+    step for its loop and stop the scene it's running."""
+    try:
+        with open(os.path.join(RUN, "desk-ambient.pid")) as f:
+            loop = f.read().strip()
+    except OSError:
+        return
+    with open(os.path.join(RUN, "desk-ambient-step"), "w") as f:
+        f.write(str(step))
+    subprocess.run(["pkill", "-TERM", "-P", loop], check=False)
 
 
 def key(k, armed):
@@ -316,7 +331,7 @@ HELP = [("tab  s-tab", "next / previous panel"), ("\\ key", "jump to that key's 
         ("esc", "hand focus back"),
         ("M", "move to the next monitor"), ("?", "this list"),
         ("", ""), ("now", "j/k pick  x tick"), ("countdown", "s start  w stopwatch  t label  +/-  b block  r reset"),
-        ("media", "space  h prev  l next"), ("leetcode", "o open next")]
+        ("media", "space  h prev  l next  j/k player"), ("ambient", "n / p next / previous scene"), ("leetcode", "o open next")]
 
 
 def help_():
@@ -406,6 +421,10 @@ def build():
     binds["\\"] = ["set", "-gF", "@jump", "#{client_activity}", "\\;",
                     "display-message", "-d", "1500", "jump to: press a panel's key"]
     binds["Escape"] = ["set", "-g", "@jump", "0", "\\;"] + binds["Escape"]
+    # n / p in the ambient panel change its scene; anywhere else they're the panel's
+    for k, step in (("n", 1), ("p", -1)):
+        binds[k] = ["if-shell", "-F", "#{==:#{@panel},ambient}", f"run-shell -b '{me} scene {step}'",
+                    f"send-keys {k}"]
     for key in keys():
         binds[key] = ["run-shell", "-b", f"{me} key {quote(key)} #{{@jump}}"]
     for key, cmd in binds.items():
@@ -440,6 +459,8 @@ if __name__ == "__main__":
         relayout()
     elif arg == "toggle":
         toggle(sys.argv[2])
+    elif arg == "scene":
+        scene(int(sys.argv[2]))
     elif arg == "key":  # a toggle key, and when \ was last pressed
         key(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "0")
     elif arg == "panels":
