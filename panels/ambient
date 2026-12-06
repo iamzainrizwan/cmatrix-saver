@@ -39,7 +39,7 @@ while :; do
       for j in "${!ring[@]}"; do [[ ${ring[j]} == "$current" ]] && i=$j; done
       ((i < 0 && step < 0)) && i=0
       scene=${ring[(i + step + ${#ring[@]}) % ${#ring[@]}]}
-      tmux display-message -d 1200 "ambient: $scene" 2>/dev/null
+      tmux display-message -d 1200 " #[fg=#cc2222]ambient#[fg=#e0e0e0]  $scene" 2>/dev/null
     fi
   fi
   case $scene in

@@ -272,10 +272,16 @@ def toggle(key):
     gone = hidden()
     gone = gone - set(names) if set(names) <= gone else gone | set(names)
     if not prune(tree(), gone):
-        tmux("display-message", "-d", "1500", "that's the last panel showing", check=False)
+        tmux("display-message", "-d", "1500", note("desk", "that's the last panel showing"), check=False)
         return
     save_hidden(gone)
     arrange()
+
+
+def note(label, text):
+    """A message for the bottom row, styled like a panel title: the label
+    in red, the rest grey, one cell in from the edge like the panels' text."""
+    return f" #[fg=#cc2222]{label}#[fg=#e0e0e0]  {text}"
 
 
 def jump(key):
@@ -387,6 +393,8 @@ def build():
         ("-g", "prefix", "None"), ("-g", "mouse", "on"), ("-g", "status", "off"),
         ("-g", "allow-rename", "off"), ("-g", "allow-passthrough", "on"), ("-g", "window-style", "bg=#000000"),
         ("-g", "popup-style", "bg=#000000"), ("-g", "@focused", "0"),
+        # messages (note()) along the bottom row: the desk's black, not tmux's yellow
+        ("-g", "message-style", "bg=#000000,fg=#999999"), ("-g", "message-command-style", "bg=#000000,fg=#999999"),
         ("-g", "pane-border-lines", "single"), ("-g", "pane-border-indicators", "off"),
         ("-g", "pane-border-status", "top"),
         # the grey and reds start black: `intro` brings them up as the desk opens
@@ -419,7 +427,7 @@ def build():
     # toggle. \ stamps @jump with the time; a toggle key inside JUMP_SECS of
     # it jumps (see key()), and Escape disarms it.
     binds["\\"] = ["set", "-gF", "@jump", "#{client_activity}", "\\;",
-                    "display-message", "-d", "1500", "jump to: press a panel's key"]
+                    "display-message", "-d", "1500", note("jump", "press a panel's key")]
     binds["Escape"] = ["set", "-g", "@jump", "0", "\\;"] + binds["Escape"]
     # n / p in the ambient panel change its scene; anywhere else they're the panel's
     for k, step in (("n", 1), ("p", -1)):
