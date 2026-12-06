@@ -6,7 +6,7 @@ import os, sys
 from datetime import date
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from _panel import Panel, main, helm, fit, RED, WHITE, GREY, DIM, FAINT, GREEN  # noqa: E402
+from _panel import Panel, main, helm, RED, WHITE, GREY, DIM, FAINT, GREEN  # noqa: E402
 
 
 class Uni(Panel):
@@ -44,8 +44,7 @@ class Uni(Panel):
                 x = self.text(x + 1, y, label, fg) + 1
             y += 1
             if y < self.h and self.h > 2 * len(self.data["rows"]) + 1:
-                self.text(6, y, fit(title.lower(), self.w - 7), FAINT)
-                y += 1
+                y = self.para(6, y, title.lower(), self.w - 7, FAINT, rows=2)
 
 
 if __name__ == "__main__":

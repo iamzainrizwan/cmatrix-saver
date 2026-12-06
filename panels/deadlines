@@ -6,7 +6,7 @@ import os, re, sys
 from datetime import date
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from _panel import Panel, main, helm, fit, BRIGHT, RED, WHITE, GREY, DIM, FAINT  # noqa: E402
+from _panel import Panel, main, helm, fit, wrap, BRIGHT, RED, WHITE, GREY, DIM, FAINT  # noqa: E402
 
 
 def day(s):
@@ -36,17 +36,23 @@ class Deadlines(Panel):
             self.message(self.error or "asking helm…", RED if self.error else DIM)
             return
         today = date.today()
-        for y, (when, who, what, planned) in enumerate(self.data[: self.h]):
+        y = 0
+        for when, who, what, planned in self.data:
+            if y >= self.h:
+                break
             days = (when - today).days
             left = "today" if days == 0 else "late" if days < 0 else f"{days}d"
             colour = BRIGHT if days <= 2 else WHITE if days <= 7 else GREY
             self.text(1, y, f"{left:>5}", colour)
             x = self.text(8, y, fit(who, 10), RED if days <= 7 else DIM)
             tail = f"  plan {planned.strftime('%a').lower()}" if planned and planned >= today else ""
-            x = self.text(max(x + 1, 19), y, fit(what, self.w - max(x + 1, 19) - len(tail) - 1),
-                          WHITE if days <= 7 else GREY)
-            if tail:
-                self.text(x, y, tail, DIM)
+            x0 = max(x + 1, 19)
+            lines = wrap(what, self.w - x0 - len(tail) - 1, min(2, self.h - y)) or [""]
+            for i, line in enumerate(lines):
+                x = self.text(x0, y + i, line, WHITE if days <= 7 else GREY)
+                if tail and i == 0:
+                    self.text(x, y, tail, DIM)
+            y += len(lines)
 
 
 if __name__ == "__main__":

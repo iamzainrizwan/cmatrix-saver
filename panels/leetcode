@@ -31,14 +31,18 @@ class Leetcode(Panel):
         x = self.text(x, 0, str(d["today"]), GREEN if d["today"] >= 2 else WHITE)
         if d.get("missed"):
             self.text(x + 3, 0, f"{d['missed']} missed", RED)
-        for i, p in enumerate(d["next"][: max(self.h - 3, 0)]):
+        y = 2
+        for i, p in enumerate(d["next"]):
+            if y >= self.h - 1:
+                break
             label = p["label"]
             name, _, level = label.rpartition(" (")
             level = level.rstrip(")")
             fg = WHITE if i == 0 else GREY
-            x = self.text(1, 2 + i, "> " if i == 0 else "  ", RED)
-            x = self.text(x, 2 + i, fit(name or label, self.w - x - len(level) - 3), fg if i == 0 else DIM)
-            self.text(self.w - 1 - len(level), 2 + i, level, LEVEL.get(level, DIM) if i == 0 else FAINT)
+            x = self.text(1, y, "> " if i == 0 else "  ", RED)
+            self.text(self.w - 1 - len(level), y, level, LEVEL.get(level, DIM) if i == 0 else FAINT)
+            y = self.para(x, y, name or label, self.w - x - len(level) - 3, fg if i == 0 else DIM,
+                          rows=2, bottom=self.h - 1)
         self.hints("o open next")
 
     def on_key(self, ch):

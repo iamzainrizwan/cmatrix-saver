@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 # desk panel: what's playing over MPRIS (Spotify, browsers, mpv...): the
-# playing player, or failing that a paused one. Title, artist, album and a
-# progress bar that moves between fetches.
+# playing player, or failing that a paused one. The album cover (mpris:artUrl,
+# a file or downloaded once into $RUN), then title, artist, album and a
+# progress bar that moves between fetches. The cover is drawn in half blocks,
+# two pixels to a cell; [panels.media] art = "red" tints it to the desk's
+# red, "colour" keeps its own colours, "off" leaves it out.
 #
 #   space / p  play / pause    l / n  next    h / b  previous
-import os, sys, time
+import hashlib, os, sys, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from _panel import Panel, main, fit, hm, BRIGHT, RED, WHITE, GREY, DIM, FAINT  # noqa: E402
+from _panel import (Panel, main, config, fit, wrap, hm, mix, RUN,  # noqa: E402
+                    BLACK, BRIGHT, RED, WHITE, GREY, DIM)
 
 import gi  # noqa: E402
 gi.require_version("Gio", "2.0")
-from gi.repository import Gio, GLib  # noqa: E402
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gio, GLib, GdkPixbuf  # noqa: E402
 
 PLAYER = "org.mpris.MediaPlayer2.Player"
 
@@ -23,6 +28,53 @@ class Media(Panel):
     def __init__(self):
         super().__init__()
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.art_mode = config("media").get("art", "colour")
+        self.art = {}  # url -> GdkPixbuf (None if it wouldn't load)
+        self.scaled = None  # (url, cols, rows, cells)
+
+    def load_art(self, url):
+        """The cover at url as a pixbuf, loaded (and downloaded) once."""
+        if not url or self.art_mode == "off":
+            return None
+        if url not in self.art:
+            if len(self.art) > 16:
+                self.art.clear()
+            try:
+                if url.startswith("file://"):
+                    path = GLib.filename_from_uri(url)[0]
+                else:
+                    path = os.path.join(RUN, "desk-art", hashlib.sha1(url.encode()).hexdigest())
+                    if not os.path.exists(path):
+                        os.makedirs(os.path.dirname(path), exist_ok=True)
+                        with urllib.request.urlopen(url, timeout=5) as r:
+                            data = r.read(4 << 20)
+                        with open(path + ".part", "wb") as f:
+                            f.write(data)
+                        os.replace(path + ".part", path)
+                self.art[url] = GdkPixbuf.Pixbuf.new_from_file(path)
+            except Exception:
+                self.art[url] = None
+        return self.art[url]
+
+    def cover(self, url, cols, rows):
+        """[row][col] (top, bottom) colours of the cover scaled to cols x rows."""
+        if self.scaled and self.scaled[:3] == (url, cols, rows):
+            return self.scaled[3]
+        pix = self.art.get(url)
+        if not pix:
+            return None
+        pix = pix.scale_simple(cols, rows * 2, GdkPixbuf.InterpType.HYPER)
+        n, stride, data = pix.get_n_channels(), pix.get_rowstride(), pix.get_pixels()
+
+        def at(x, y):
+            i = y * stride + x * n
+            r, g, b = data[i], data[i + 1], data[i + 2]
+            if self.art_mode == "red":
+                return mix(BLACK, BRIGHT, (0.299 * r + 0.587 * g + 0.114 * b) / 255)
+            return "#%02x%02x%02x" % (r, g, b)
+        cells = [[(at(x, 2 * y), at(x, 2 * y + 1)) for x in range(cols)] for y in range(rows)]
+        self.scaled = (url, cols, rows, cells)
+        return cells
 
     def get(self, name, prop, iface=PLAYER):
         return self.bus.call_sync(name, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Get",
@@ -50,7 +102,9 @@ class Media(Panel):
             who = self.get(name, "Identity", "org.mpris.MediaPlayer2")
         except Exception:
             who = name.split(".")[3]
-        return {"name": name, "status": status, "who": who.lower(),
+        url = meta.get("mpris:artUrl") or ""
+        self.load_art(url)
+        return {"name": name, "status": status, "who": who.lower(), "art": url,
                 "title": meta.get("xesam:title") or "",
                 "artist": ", ".join(meta.get("xesam:artist") or []),
                 "album": meta.get("xesam:album") or "",
@@ -62,23 +116,39 @@ class Media(Panel):
             self.message("nothing playing" if not self.error else self.error, DIM)
             self.hints("space play/pause  h prev  l next")
             return
-        w = self.w - 2
         playing = d["status"] == "Playing"
-        self.text(1, 0, fit(d["who"], w - 8), DIM)
+        self.text(1, 0, fit(d["who"], self.w - 10), DIM)
         state = "playing" if playing else "paused"
         self.text(self.w - 1 - len(state), 0, state, RED if playing else DIM)
-        mid = max((self.h - 6) // 2, 1)
-        self.text(1, mid, fit(d["title"] or "(no title)", w), WHITE)
-        self.text(1, mid + 1, fit(d["artist"], w), GREY)
-        self.text(1, mid + 2, fit(d["album"], w), DIM)
+        # the cover on the left, square (a cell is two pixels tall), as tall
+        # as the rows between the header and the hints, if there's room for
+        # the words beside it
+        x0, rows = 1, min(self.h - 3, (self.w - 19) // 2)
+        cells = None
+        if d.get("art") and rows >= 3:
+            cells = self.cover(d["art"], 2 * rows, rows)
+        if cells:
+            top = 1 + (self.h - 3 - rows) // 2
+            for y, row in enumerate(cells):
+                for x, (hi, lo) in enumerate(row):
+                    self.put(1 + x, top + y, "▀", hi, lo)
+            x0 = 2 * rows + 3
+        w = self.w - x0 - 1
+        lines = [(t, fg, n) for t, fg, n in ((d["title"] or "(no title)", WHITE, 3), (d["artist"], GREY, 3),
+                                            (d["album"], DIM, 3)) if t]
+        height = sum(len(wrap(t, w, n)) for t, _, n in lines) + 2
+        y = max(1 + (self.h - 2 - height - 2) // 2, 1)
+        for t, fg, n in lines:
+            y = self.para(x0, y, t, w, fg, rows=n, bottom=self.h - 3)
         if d["length"] and d["pos"] is not None:
             pos = d["pos"] + (time.time() - d["at"] if playing else 0)
             pos = min(pos, d["length"])
             a, b = hm(pos, True), hm(d["length"], True)
             bw = max(w - len(a) - len(b) - 2, 1)
-            x = self.text(1, mid + 4, a, GREY)
-            self.bar(x + 1, mid + 4, bw, pos / d["length"], BRIGHT if playing else DIM)
-            self.text(x + 2 + bw, mid + 4, b, DIM)
+            y = min(y + 1, self.h - 2)
+            x = self.text(x0, y, a, GREY)
+            self.bar(x + 1, y, bw, pos / d["length"], BRIGHT if playing else DIM)
+            self.text(x + 2 + bw, y, b, DIM)
         self.hints("space play/pause  h prev  l next")
 
     def call(self, method):

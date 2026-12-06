@@ -42,7 +42,10 @@ class Claude(Panel):
             self.message("no sessions", DIM)
             return
         nw = min(max(len(r[3]) for r in self.data), 18)
-        for y, (_, ts, kind, project, msg) in enumerate(self.data[: self.h]):
+        y = 0
+        for _, ts, kind, project, msg in self.data:
+            if y >= self.h:
+                break
             if kind == "input":
                 self.text(1, y, " wait ", BLACK, RED)
                 detail, fg = msg.removeprefix("Claude ") or "needs input", WHITE
@@ -57,7 +60,8 @@ class Claude(Panel):
             self.text(self.w - 1 - len(a), y, a, FAINT)
             room = self.w - (9 + nw) - len(a) - 2
             if detail and room > 4:
-                self.text(9 + nw, y, fit(detail, room), fg)
+                y = self.para(9 + nw, y, detail, room, fg, rows=3) - 1
+            y += 1
 
 
 if __name__ == "__main__":

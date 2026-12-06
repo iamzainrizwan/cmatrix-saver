@@ -21,7 +21,8 @@
 #
 #   [keys]                 # keys that show / hide panels (btop-style)
 #   1 = "now"
-#   a = ["clock", "calendar", "ambient", "cava"]
+#   c = "clock"
+#   g = ["calendar", "cava"]   # a list shows / hides them together
 #
 # Hidden panels keep running in a hidden tmux window, so they come back as
 # they were; which are hidden is kept in ~/.local/state/cmatrix-saver/.
@@ -52,7 +53,7 @@ DEFAULT = [
 DEFAULT_KEYS = {
     "1": "now", "2": "countdown", "3": "media", "4": "deadlines", "5": "uni",
     "6": "week", "7": "leetcode", "8": "system", "9": "git", "0": "claude",
-    "a": ["clock", "calendar", "ambient", "cava"],
+    "c": "clock", "d": "calendar", "a": "ambient", "v": "cava",
 }
 # btop-style superscript keys in the titles (no superscript q)
 SUPER = str.maketrans("0123456789abcdefghijklmnoprstuvwxyz",
@@ -279,7 +280,7 @@ def toggle(key):
 
 HELP = [("tab  s-tab", "next / previous panel"), ("esc", "hand focus back"),
         ("M", "move to the next monitor"), ("?", "this list"),
-        ("", ""), ("now", "j/k pick  x tick"), ("countdown", "s start  +/-  b block  r reset"),
+        ("", ""), ("now", "j/k pick  x tick"), ("countdown", "s start  w stopwatch  t label  +/-  b block  r reset"),
         ("media", "space  h prev  l next"), ("leetcode", "o open next")]
 
 

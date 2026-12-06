@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-# desk panel: a plain countdown. It belongs to the helm block on when it
-# starts (or the one b set it from); at zero it flashes and offers to tick
-# that block: y ticks it and hands focus back, n just clears it. The state
-# lives in $RUN/desk-countdown.json, so moving the desk to another monitor
-# (which restarts the panels) doesn't lose it.
+# desk panel: a countdown, or (w) a stopwatch. The countdown belongs to the
+# helm block on when it starts (or the one b set it from); at zero it
+# flashes and offers to tick that block: y ticks it and hands focus back,
+# n just clears it. A line under the digits shrinks as the countdown runs
+# down; on the stopwatch it sweeps each minute. t names it, through tmux's
+# prompt (the desk's own keys would swallow the letters otherwise), which
+# types the answer back into this pane after a ^B. The state lives in
+# $RUN/desk-countdown.json, so moving the desk to another monitor (which
+# restarts the panels) doesn't lose it.
 #
-#   s start / pause   + - five minutes   > < one minute
-#   b run to the end of the block on now   r reset
-import json, os, sys, time
+#   s start / pause   w countdown / stopwatch   t label   r reset
+#   countdown: + - five minutes   > < one minute   b run to the end of the block on now
+import json, os, subprocess, sys, time
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from _panel import (Panel, main, helm, desk, fit, hm, big_scale, big_size, RUN,  # noqa: E402
+from _panel import (Panel, main, helm, desk, hm, RUN,  # noqa: E402
                     BRIGHT, RED, DEEP, WHITE, GREY, DIM, FAINT, GREEN)
 
 STATE = os.path.join(RUN, "desk-countdown.json")
@@ -29,7 +33,10 @@ class Countdown(Panel):
 
     def __init__(self):
         super().__init__()
-        self.st = {"end": None, "left": DEFAULT, "block": None, "label": "", "rang": False, "ticked": False}
+        self.st = {"end": None, "left": DEFAULT, "total": DEFAULT, "block": None, "label": "",
+                   "rang": False, "ticked": False, "mode": "timer", "title": "",
+                   "since": None, "elapsed": 0}
+        self.typing = None  # the label as tmux types it back, until Enter
         try:
             with open(STATE) as f:
                 self.st.update(json.load(f))
@@ -62,35 +69,93 @@ class Countdown(Panel):
             return self.st["left"]
         return max(self.st["end"] - time.time(), 0)
 
+    def elapsed(self):
+        if self.st["since"] is None:
+            return self.st["elapsed"]
+        return time.time() - self.st["since"]
+
     def tie(self, block):
         self.st["block"] = block["block_id"] if block else None
         self.st["label"] = f'#{block["block_id"]} {block["project"]}' if block else ""
 
     def draw(self):
-        left = self.left()
-        running = self.st["end"] is not None
-        if running and left <= 0 and not self.st["rang"]:
-            self.st["rang"] = True
-            self.save()
-        rang = self.st["rang"]
-        s = hm(left, seconds=True) if left < 3600 else hm(left)
-        flash = rang and int(time.time() * 2) % 2 == 0
-        colour = BRIGHT if flash else "#331010" if rang else RED if running else DEEP
-        # the bottom row is the key hints
-        y = min(self.digits(s, self.h - 1, colour, below=2) + 1, self.h - 2)
-        if rang and self.st["block"] and not self.st["ticked"]:
-            self.centre(y, f'time. tick {self.st["label"]}?  y / n', BRIGHT)
+        st = self.st
+        if st["mode"] == "stopwatch":
+            secs = self.elapsed()
+            running = st["since"] is not None
+            frac = secs % 60 / 60
+            rang = False
+            colour = RED if running else DEEP
+        else:
+            secs = self.left()
+            running = st["end"] is not None
+            if running and secs <= 0 and not st["rang"]:
+                st["rang"] = True
+                self.save()
+            rang = st["rang"]
+            frac = secs / max(st.get("total") or DEFAULT, secs, 1)
+            flash = rang and int(time.time() * 2) % 2 == 0
+            colour = BRIGHT if flash else "#331010" if rang else RED if running else DEEP
+        # the bottom row is the key hints; under the digits the line, a gap, the label
+        under = self.digits(hm(secs, seconds=True), self.h - 1, colour, below=3)
+        x, w = self.digit_box
+        if under < self.h - 2:
+            self.bar(x, under, w, frac, colour, FAINT)
+        y = min(under + 2, self.h - 2)
+        named = " · ".join(t for t in (st["title"], st["label"]) if t)
+        if rang and st["block"] and not st["ticked"]:
+            self.centre(y, f'time. tick {st["label"]}?  y / n', BRIGHT)
         elif rang:
             self.centre(y, "time.  r reset", BRIGHT)
-        elif self.st["label"]:
-            self.centre(y, ("for " if running else "paused · for ") + self.st["label"], GREY)
+        elif named:
+            self.centre(y, named if running else "paused · " + named, WHITE if st["title"] else GREY)
         elif not running:
-            self.centre(y, "s start", DIM)
-        self.hints("s go  +/- 5m  b block  r reset")
+            self.centre(y, "s start" + ("  ·  stopwatch" if st["mode"] == "stopwatch" else ""), DIM)
+        if self.typing is not None:
+            self.centre(y, "label: " + self.typing[1:], GREY)
+        self.hints("s go  w swap  t label  r reset" if st["mode"] == "stopwatch"
+                   else "s go  w swap  t label  +/-  b block  r reset")
+
+    def ask_label(self):
+        """tmux's prompt for the label; it types the answer back here."""
+        pane = os.environ.get("TMUX_PANE")
+        if not pane:
+            return
+        send = f"send-keys -t {pane}"
+        cmd = ["tmux", "command-prompt", "-p", "label"]
+        if self.st["title"]:
+            cmd += ["-I", self.st["title"].replace(",", " ")]
+        # the x keeps an empty answer from being an empty send-keys
+        cmd.append(f'{send} C-b ; {send} -l "x%%%" ; {send} Enter')
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def on_key(self, ch):
         st, left = self.st, self.left()
-        if st["rang"] and ch in "yn":
+        if ch == "\x02":
+            self.typing = ""
+            return
+        if self.typing is not None:
+            if ch in "\r\n":
+                st["title"], self.typing = self.typing[1:].strip(), None
+                self.save()
+            elif ch.isprintable():
+                self.typing += ch
+            self.wake()
+            return
+        if ch == "t":
+            self.ask_label()
+            return
+        if ch == "w":
+            st["mode"] = "timer" if st["mode"] == "stopwatch" else "stopwatch"
+        elif st["mode"] == "stopwatch":
+            if ch == "s":
+                if st["since"] is None:
+                    st["since"] = time.time() - st["elapsed"]
+                else:
+                    st["since"], st["elapsed"] = None, time.time() - st["since"]
+            elif ch == "r":
+                st.update(since=None, elapsed=0)
+        elif st["rang"] and ch in "yn":
             if ch == "y" and st["block"] and not st["ticked"]:
                 block = st["block"]
                 self.later(helm, "plan", "tick", str(block), parse=False)
@@ -102,19 +167,22 @@ class Countdown(Panel):
                 if not st["block"]:
                     self.tie(self.on_block()[0])
                 st["end"] = time.time() + left
+                st["total"] = max(st.get("total") or DEFAULT, left)
             else:
                 st["end"], st["left"] = None, left
         elif ch in "+-><" and not st["rang"]:
             step = {"+": 300, "-": -300, ">": 60, "<": -60}[ch]
+            new = max(left + step, 60)
+            st["total"] = max((st.get("total") or DEFAULT) + step, new)
             if st["end"] is None:
-                st["left"] = max(left + step, 60)
+                st["left"] = new
             else:
-                st["end"] = time.time() + max(left + step, 60)
+                st["end"] = time.time() + new
         elif ch == "b":
             block, secs = self.on_block()
             if block:
                 self.tie(block)
-                st.update(end=time.time() + secs, rang=False, ticked=False)
+                st.update(end=time.time() + secs, total=block["hours"] * 3600, rang=False, ticked=False)
         elif ch == "r":
             self.reset()
             return
@@ -122,7 +190,7 @@ class Countdown(Panel):
         self.wake()
 
     def reset(self):
-        self.st.update(end=None, left=DEFAULT, block=None, label="", rang=False, ticked=False)
+        self.st.update(end=None, left=DEFAULT, total=DEFAULT, block=None, label="", rang=False, ticked=False)
         self.save()
         self.wake()
 

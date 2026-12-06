@@ -92,11 +92,22 @@ class Now(Panel):
         ids = [b["block_id"] for b in rows]
         if self.sel not in ids:
             self.sel = block["block_id"] if block else (ids[0] if ids else None)
-        room = self.h - y - 3
+        bottom = self.h - 3
+        room = bottom - y
+
+        def text_of(b):
+            return f'{b["project"]}  {b["task"]}'
+        # a row wraps to two lines at most; scroll so the picked one shows
+        tw = self.w - 10
+        heights = [len(wrap(text_of(b), tw, 2)) for b in rows]
         start = 0
-        if self.sel in ids and ids.index(self.sel) >= room > 0:
-            start = ids.index(self.sel) - room + 1
-        for b in rows[start:start + max(room, 0)]:
+        if self.sel in ids:
+            i = ids.index(self.sel)
+            while start < i and sum(heights[start:i + 1]) > room:
+                start += 1
+        for b in rows[start:]:
+            if y >= bottom:
+                break
             picked = b["block_id"] == self.sel
             bg = "#1a0808" if picked else None
             if b.get("kind") == "event" or b.get("done") is None:
@@ -110,12 +121,13 @@ class Now(Panel):
             x = self.text(1, y, mark, mc, bg)
             x = self.text(x + 1, y, (b.get("at") or "  -  "), DIM, bg)
             colour = GREY if b.get("done") else WHITE if b.get("floor") else DIM
-            self.text(x + 1, y, fit(f'{b["project"]}  {b["task"]}', self.w - x - 2), colour, bg)
+            end = self.para(x + 1, y, text_of(b), self.w - x - 2, colour, bg, rows=2, bottom=bottom)
             if picked:
-                for xx in range(self.w):
-                    ch, fg, _ = self.cells[y][xx]
-                    self.put(xx, y, ch, fg or DIM, bg)
-            y += 1
+                for yy in range(y, end):
+                    for xx in range(self.w):
+                        ch, fg, _ = self.cells[yy][xx]
+                        self.put(xx, yy, ch, fg or DIM, bg)
+            y = end
 
         nxt = self.data.get("next")
         if nxt:

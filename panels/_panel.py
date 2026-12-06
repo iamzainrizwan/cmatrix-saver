@@ -18,7 +18,7 @@ import unicodedata
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scenes"))
-from _scene import Scene, main  # noqa: E402,F401
+from _scene import Scene, main, mix  # noqa: E402,F401
 
 BRIGHT, RED, DARK, DEEP = "#ff4444", "#cc2222", "#882222", "#551515"
 WHITE, GREY, DIM, FAINT = "#e0e0e0", "#999999", "#666666", "#333333"
@@ -152,6 +152,79 @@ def big_scale(s, w, h):
     return scale
 
 
+# Smooth digits: s drawn from a real font (FACE, or a panel's `font` in
+# desk.toml) with cairo, two pixels to a cell in half blocks, each shaded
+# by how much of it the glyph covers, so the edges come out antialiased.
+FACE = "BlexMono Nerd Font Mono SemiBold"
+_shapes = {}
+
+
+def smooth_shape(s, cols, rows, face=None):
+    """(columns, rows, coverage rows 0-15, x where each character starts)
+    for s fitted into cols x rows cells; None without cairo / pango or room."""
+    key = (s, cols, rows, face)
+    if key in _shapes:
+        return _shapes[key]
+    if cols < 4 or rows < 3:
+        return None
+    try:
+        import cairo, gi
+        gi.require_version("Pango", "1.0")
+        gi.require_version("PangoCairo", "1.0")
+        from gi.repository import Pango, PangoCairo
+    except (ImportError, ValueError):
+        return None
+    pw, ph = cols, rows * 2
+
+    def layout(cr, text, size):
+        lay = PangoCairo.create_layout(cr)
+        # unhinted, unrounded: the size scales smoothly and measures true
+        ctx = lay.get_context()
+        fo = cairo.FontOptions()
+        fo.set_hint_metrics(cairo.HINT_METRICS_OFF)
+        fo.set_hint_style(cairo.HINT_STYLE_NONE)
+        PangoCairo.context_set_font_options(ctx, fo)
+        ctx.set_round_glyph_positions(False)
+        lay.context_changed()
+        desc = Pango.FontDescription.from_string(face or FACE)
+        desc.set_absolute_size(size * Pango.SCALE)
+        lay.set_font_description(desc)
+        attrs = Pango.AttrList()
+        attrs.insert(Pango.attr_font_features_new("tnum"))  # digits all one width
+        lay.set_attributes(attrs)
+        lay.set_text(text, -1)
+        return lay
+
+    # sized and placed by the same string with 8 for every digit, so the
+    # digits don't wobble as they change
+    ref = "".join("8" if c.isdigit() else c for c in s)
+    probe = cairo.Context(cairo.ImageSurface(cairo.FORMAT_A8, 1, 1))
+    ink = layout(probe, ref, 100).get_pixel_extents()[0]
+    if ink.width <= 0 or ink.height <= 0:
+        return None
+    size = 100 * min(pw / ink.width, ph / ink.height)
+    ink = layout(probe, ref, size).get_pixel_extents()[0]
+    while (ink.width > pw or ink.height > ph) and size > 4:
+        size *= 0.96
+        ink = layout(probe, ref, size).get_pixel_extents()[0]
+    cw, chp = min(ink.width + 1, pw), min(ink.height + 1, ph)
+    ch = (chp + 1) // 2
+    surf = cairo.ImageSurface(cairo.FORMAT_A8, cw, ch * 2)
+    cr = cairo.Context(surf)
+    lay = layout(cr, s, size)
+    dy = (ch * 2 - ink.height) / 2
+    cr.move_to(-ink.x, -ink.y + dy)
+    PangoCairo.show_layout(cr, lay)
+    surf.flush()
+    data, stride = surf.get_data(), surf.get_stride()
+    cov = [[round(data[y * stride + x] * 15 / 255) for x in range(cw)] for y in range(ch * 2)]
+    starts = [max(lay.index_to_pos(len(s[:i].encode())).x // Pango.SCALE - ink.x, 0) for i in range(len(s))]
+    if len(_shapes) > 64:
+        _shapes.clear()
+    _shapes[key] = shape = (cw, ch, cov, starts)
+    return shape
+
+
 class Panel(Scene):
     EVERY = 60  # seconds between fetches
     TICK = 1.0  # seconds between draws
@@ -165,6 +238,8 @@ class Panel(Scene):
         self._due = 0.0
         self._wake_r, self._wake_w = os.pipe()
         self._painted = 0.0
+        # the smooth digits' font: this panel's `font` in desk.toml, else FACE
+        self.face = config(os.path.basename(sys.argv[0])).get("font")
 
     # -- for panels ---------------------------------------------------------
 
@@ -245,12 +320,44 @@ class Panel(Scene):
                         self.put(x + px * 2 + 1, y + ty, ch, fg)
             x += len(rows[0]) * 2 + 2
 
+    def smooth(self, x, y, s, cols, rows, fg=RED, scramble=None):
+        """s from FACE at (x, y), as big as fits cols x rows; returns its
+        (columns, rows) on screen."""
+        shape = smooth_shape(s, cols, rows, self.face)
+        if not shape:
+            return None
+        cw, ch, cov, starts = shape
+        import random
+        for ty in range(ch):
+            top, bot = cov[2 * ty], cov[2 * ty + 1]
+            for tx in range(cw):
+                a, b = top[tx], bot[tx]
+                if not a and not b:
+                    continue
+                if scramble:
+                    i = max(j for j, at in enumerate(starts) if at <= tx)
+                    if i < len(scramble) and scramble[i]:
+                        if a + b > 8:
+                            self.put(x + tx, y + ty, random.choice(GLYPHS), DIM)
+                        continue
+                self.put(x + tx, y + ty, "▀", mix(BLACK, fg, a / 15), mix(BLACK, fg, b / 15))
+        return cw, ch
+
     def digits(self, s, room, fg=RED, scramble=None, below=0):
         """s as big as fits in rows 0..room-1 with `below` rows left under
-        it (a label), digits and label centred together: FONT blocks, else
-        half blocks, else plain text. Returns the first row under the digits."""
+        it (a label), digits and label centred together: smooth FACE
+        digits, else FONT blocks, else half blocks, else plain text.
+        Returns the first row under the digits."""
+        shape = smooth_shape(s, self.w - 4, room - below, self.face) if room - below >= 3 else None
+        if shape:
+            cw, ch = shape[0], shape[1]
+            top = max((room - ch - below) // 2, 0)
+            self.smooth((self.w - cw) // 2, top, s, self.w - 4, room - below, fg, scramble)
+            self.digit_box = ((self.w - cw) // 2, cw)
+            return top + ch
         scale = big_scale(s, self.w - 2, room - below)
         bw, bh = big_size(s, scale)
+        self.digit_box = ((self.w - bw) // 2, bw)
         if bw <= self.w - 2 and bh + below <= room:
             top = max((room - bh - below) // 2, 0)
             self.big((self.w - bw) // 2, top, s, scale, fg, scramble)
@@ -259,10 +366,24 @@ class Panel(Scene):
         if half_w <= self.w - 2 and 3 + below <= room:
             top = max((room - 3 - below) // 2, 0)
             self.half((self.w - half_w) // 2, top, s, fg)
+            self.digit_box = ((self.w - half_w) // 2, half_w)
             return top + 3
         top = max((room - 1 - below) // 2, 0)
         self.centre(top, s, fg)
+        self.digit_box = ((self.w - len(s)) // 2, len(s))
         return top + 1
+
+    def para(self, x, y, s, w, fg=None, bg=None, rows=3, bottom=None):
+        """s word-wrapped to w columns from (x, y): at most rows lines, none
+        at or below row bottom (the panel's foot by default). Returns the
+        row after it."""
+        bottom = self.h if bottom is None else bottom
+        for line in wrap(s, w, max(min(rows, bottom - y), 1)) if w > 0 else []:
+            if y >= bottom:
+                break
+            self.text(x, y, line, fg, bg)
+            y += 1
+        return y
 
     def centre(self, y, s, fg=None, bg=None):
         self.text(max((self.w - width(s)) // 2, 0), y, fit(s, self.w), fg, bg)

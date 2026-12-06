@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
-from _panel import Panel, main, fit, BRIGHT, RED, WHITE, GREY, DIM, FAINT  # noqa: E402
+from _panel import Panel, main, BRIGHT, RED, WHITE, GREY, DIM, FAINT  # noqa: E402
 
 
 def calendar_source():
@@ -47,11 +47,14 @@ class Calendar(Panel):
         now = datetime.now().astimezone()
         upcoming = [dt for dt, _ in self.data if dt > now]
         nxt = upcoming[0] if upcoming else None
-        for y, (dt, summary) in enumerate(self.data[: self.h]):
+        y = 0
+        for dt, summary in self.data:
+            if y >= self.h:
+                break
             past = dt <= now and dt != nxt
             soon = dt == nxt
             self.text(1, y, dt.astimezone().strftime("%H:%M"), BRIGHT if soon else DIM if past else GREY)
-            self.text(8, y, fit(summary, self.w - 9), WHITE if soon else FAINT if past else GREY)
+            y = self.para(8, y, summary, self.w - 9, WHITE if soon else FAINT if past else GREY, rows=2)
 
 
 if __name__ == "__main__":
