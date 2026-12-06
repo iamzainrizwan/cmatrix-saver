@@ -101,6 +101,7 @@ While it's showing:
 | `t` | status bar on / off |
 | `m` | notices: collapse / expand (collapsed, the status bar counts them) |
 | `b` | blank: plain black on every monitor, scene paused; `b` again brings it back |
+| `d` | swap the second monitor (the only one, if there is just one) between the scene and the desk; a desk it opened closes with the saver, and one it moved from another monitor goes back |
 | `r` | replay the title |
 | `?` | list the keys (any key closes the list, not the saver) |
 | `esc`, `q`, mouse, any other key | close it |

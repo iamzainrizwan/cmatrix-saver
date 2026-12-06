@@ -24,7 +24,7 @@
 # or need input (sources/claude, wired up as a Claude Code hook). Sources
 # with a `watch` collector run in the background alongside this loop.
 #
-# Saver keys (space, 1-9, c, s, n, p, t, m, b, r, ?) are handled in the
+# Saver keys (space, 1-9, c, s, n, p, t, m, b, d, r, ?) are handled in the
 # scene, which stamps $RUN/key so the input they cause doesn't close the
 # windows here; esc/q stamp $RUN/quit, which does. Any other key or the mouse closes it.
 # Each launch picks one scene at random for every monitor: cmatrix, pipes.sh
@@ -122,7 +122,7 @@ pick_scene() {
 }
 
 launch() {
-  rm -f "$RUN/key" "$RUN/quit"
+  rm -f "$RUN/key" "$RUN/quit" "$RUN/desk-ours" "$RUN/desk-return"
   overview_off
   launched=$(date +%s%3N)
   # notices only count from now: Mutter's idle time also covers you reading
@@ -188,6 +188,10 @@ close_all() {
     kill "${pids[@]}" 2>/dev/null
   fi
   pids=()
+  # a desk the d key opened goes with it, and one it moved goes back
+  desk swap-out
+  [[ -e $RUN/desk-return ]] && desk_open "$(cat "$RUN/desk-return")"
+  rm -f "$RUN/desk-return"
 }
 
 # 0 if the last input (idle ms ago) came from a saver key: stamped at most
@@ -228,6 +232,8 @@ running() {
 #   desk focus       give it the keyboard (opening it if needed)
 #   desk unfocus     hand the keyboard back to the window before it
 #   desk off         close it
+#   desk swap-in N   the saver's d key: the desk on monitor N under the saver
+#   desk swap-out    and back again
 DESK_STATE=${XDG_STATE_HOME:-$HOME/.local/state}/cmatrix-saver/desk-monitor
 DESK_DBUS=(--session --dest org.gnome.Shell --object-path /io/github/iamzainrizwan/Redline/Desk)
 
@@ -291,6 +297,21 @@ desk() {
     ;;
   unfocus) desk_call Return ;;
   off) [[ -z $open ]] || desk_close "$open" ;;
+  swap-in)
+    # the saver's d key: the desk on monitor $2, under the saver window
+    # there that fades out. Remembers whether it opened or moved the desk
+    read -r x y conn < <(desk_monitor "$2")
+    [[ -n $open && $conn == "$last" ]] && return
+    touch "$RUN/desk-ours"
+    [[ -z $open ]] || { echo "$last" >"$RUN/desk-return"; desk_close "$open"; }
+    desk_open "$2"
+    ;;
+  swap-out)
+    # d again: close a desk swap-in opened (close_all puts a moved one back)
+    [[ -e $RUN/desk-ours ]] || return 0
+    rm -f "$RUN/desk-ours"
+    [[ -z $open ]] || desk_close "$open"
+    ;;
   next)
     while read -r x y primary conn; do mons+=("$conn"); done < <(monitors)
     next=${mons[0]}
@@ -304,6 +325,9 @@ desk() {
     if [[ -n $open ]]; then desk_close "$open"; else desk_open "$last"; fi
     ;;
   *)
+    # already up there: leave it be
+    read -r x y conn < <(desk_monitor "$1")
+    [[ -n $open && $conn == "$last" ]] && return
     [[ -z $open ]] || desk_close "$open"
     desk_open "$1"
     ;;

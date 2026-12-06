@@ -394,7 +394,8 @@ tree() {
 # Every saver window's tmux server (one per monitor), focused one included.
 servers() {
   local sock
-  for sock in "${TMUX_TMPDIR:-/tmp}/tmux-$UID"/cmatrix-saver-*; do
+  # slots only: the desk's server (cmatrix-saver-desk) shares the prefix
+  for sock in "${TMUX_TMPDIR:-/tmp}/tmux-$UID"/cmatrix-saver-[0-9]*; do
     [[ -S $sock ]] && tmux -L "${sock##*/}" has-session 2>/dev/null && echo "${sock##*/}"
   done
 }
@@ -466,6 +467,34 @@ key() {
       t set -g @child '' \; respawn-pane -k -t "$(t show -gv @rain)" "$CMD replay"
     done
     ;;
+  desk)
+    # the second monitor (the primary when there's only one) swaps between
+    # its scene and the desk: the saver window fades out over the desk,
+    # opening the desk there first if it isn't already, and stops its scene
+    local target='' n pid bin
+    bin=$(dirname "$SELF")
+    for srv in "${srvs[@]}"; do
+      (($(t show -gv @primary))) || { target=$srv; break; }
+    done
+    srv=${target:-${srvs[0]}}
+    n=${srv##*-}
+    pid=$(pgrep -u "$UID" -f -- "(^|/)kitty .*--class cmatrix-saver .*--listen-on unix:@cmatrix-saver-[0-9]+-$n( |\$)" | head -1)
+    [[ -n $pid ]] || return
+    cur=$(t show -gv @child)
+    if (($(t show -gv @desk 2>/dev/null || echo 0))); then
+      t set -g @desk 0
+      # shellcheck disable=SC2046
+      [[ -n $cur ]] && ! (($(t show -gv @paused))) && kill -CONT $(tree "$cur")
+      "$bin/cmatrix-saver-xwin" fade cmatrix-saver 0 1 0.3 "$pid" 2>/dev/null
+      "$bin/cmatrix-saver" desk swap-out
+    else
+      t set -g @desk 1
+      "$bin/cmatrix-saver" desk swap-in "$n"
+      "$bin/cmatrix-saver-xwin" fade cmatrix-saver 1 0 0.3 "$pid" 2>/dev/null
+      # shellcheck disable=SC2046
+      [[ -n $cur ]] && kill -STOP $(tree "$cur")
+    fi
+    ;;
   next) mpris Next ;;
   playpause) mpris PlayPause ;;
   # only the primary monitor's notices pane sets @notices_pid
@@ -525,6 +554,7 @@ help() {
     t 'status bar on / off' \
     m 'notices: collapse / expand' \
     b 'blank screen / back' \
+    d 'desk on the second monitor / back' \
     r 'replay the title' \
     '?' 'this list' \
     'esc  q' 'close' \
@@ -564,7 +594,7 @@ mkdir -p "$RUN"
 ln -sfn "$SELF" "$CMD"
 conf=$RUN/tmux-${CMATRIX_SAVER_SLOT:-0}.conf
 {
-  for k in Space:pause c:colour s:scene n:next p:playpause t:status m:notices b:blank \
+  for k in Space:pause c:colour s:scene n:next p:playpause t:status m:notices b:blank d:desk \
     r:replay '?:help' q:quit Escape:quit {1..9}; do
     [[ $k == *:* ]] || k=$k:$k
     printf 'bind -n %s run-shell -b "%s key %s"\n' "${k%%:*}" "$CMD" "${k#*:}"
