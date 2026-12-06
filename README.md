@@ -241,7 +241,7 @@ ambient scene as speed keys any more.
 |---|---|---|
 | `now` | the helm block on now and the time left in it, today's blocks and ticks, floor hours, the next deadline | `j`/`k` pick, `x` tick (then focus goes back) |
 | `countdown` | a countdown tied to the block it started in, with a line under it that shrinks as it runs down; at zero it flashes and offers to tick that block. `w` swaps it for a stopwatch (the line sweeps each minute) | `s` start/pause, `w` countdown/stopwatch, `t` label (tmux's prompt), `+`/`-` 5 min, `>`/`<` 1 min, `b` to the block's end, `r` reset, `y`/`n` at zero |
-| `media` | what's playing (MPRIS): album cover (`art = "colour"`, `"red"` or `"off"` in `[panels.media]`), title, artist and album, with a progress bar | `space` play/pause, `h`/`l` previous/next |
+| `media` | what's playing (MPRIS): album cover (`art = "colour"`, `"red"` or `"off"` in `[panels.media]`), title, artist and album, with a progress bar | `space` play/pause, `h`/`l` previous/next, `j`/`k` switch player (held until it closes) |
 | `ambient` | a saver scene in a tile | the scene's (`1`-`9`, `c`) |
 | `clock` | a big clock in a real font (`font` in `[panels.clock]`); each new minute decrypts in | |
 | `calendar` | today's events (the calendar source's reader) | |

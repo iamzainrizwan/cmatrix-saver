@@ -4,9 +4,11 @@
 # a file or downloaded once into $RUN), then title, artist, album and a
 # progress bar that moves between fetches. The cover is drawn in half blocks,
 # two pixels to a cell; [panels.media] art = "red" tints it to the desk's
-# red, "colour" keeps its own colours, "off" leaves it out.
+# red, "colour" keeps its own colours, "off" leaves it out. j / k (or the
+# up / down arrows) pin another player; the pin holds until that player
+# goes away, then it's back to whichever is playing.
 #
-#   space / p  play / pause    l / n  next    h / b  previous
+#   space / p  play / pause    l / n  next    h / b  previous    j / k  player
 import hashlib, os, sys, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -20,6 +22,7 @@ from gi.repository import Gio, GLib, GdkPixbuf  # noqa: E402
 import _kgp  # noqa: E402
 
 PLAYER = "org.mpris.MediaPlayer2.Player"
+HINTS = "space play/pause  h/l prev/next  j/k player"
 
 
 class Media(Panel):
@@ -32,6 +35,7 @@ class Media(Panel):
         self.art_mode = config("media").get("art", "colour")
         self.art = {}  # url -> GdkPixbuf (None if it wouldn't load)
         self.scaled = None  # (url, cols, rows, cells)
+        self.pin = None  # bus name of the player chosen with j/k
 
     def load_art(self, url):
         """The cover at url as a pixbuf, loaded (and downloaded) once."""
@@ -109,10 +113,14 @@ class Media(Panel):
                 players.append((name, self.get(name, "PlaybackStatus")))
             except Exception:
                 pass
-        pick = [p for p in players if p[1] == "Playing"] or [p for p in players if p[1] == "Paused"]
+        pick = ([p for p in players if p[0] == self.pin] or [p for p in players if p[1] == "Playing"]
+                or [p for p in players if p[1] == "Paused"])
         if not pick:
-            return None
+            self.pin = None
+            return {"players": [p[0] for p in players]} if players else None
         name, status = pick[0]
+        if self.pin and name != self.pin:
+            self.pin = None
         meta = self.get(name, "Metadata")
         try:
             pos = self.get(name, "Position") / 1e6
@@ -125,6 +133,7 @@ class Media(Panel):
         url = meta.get("mpris:artUrl") or ""
         self.load_art(url)
         return {"name": name, "status": status, "who": who.lower(), "art": url,
+                "players": [p[0] for p in players],
                 "title": meta.get("xesam:title") or "",
                 "artist": ", ".join(meta.get("xesam:artist") or []),
                 "album": meta.get("xesam:album") or "",
@@ -132,13 +141,15 @@ class Media(Panel):
 
     def draw(self):
         d = self.data
-        if not d:
+        if not d or "name" not in d:
             self.message("nothing playing" if not self.error else self.error, DIM)
-            self.hints("space play/pause  h prev  l next")
+            self.hints(HINTS)
             return
         playing = d["status"] == "Playing"
-        self.text(1, 0, fit(d["who"], self.w - 10), DIM)
-        state = "playing" if playing else "paused"
+        n = len(d["players"])
+        who = d["who"] + ("  %d/%d" % (d["players"].index(d["name"]) + 1, n) if n > 1 else "")
+        self.text(1, 0, fit(who, self.w - 10), DIM)
+        state = "playing" if playing else "paused" if d["status"] == "Paused" else "stopped"
         self.text(self.w - 1 - len(state), 0, state, RED if playing else DIM)
         # the cover on the left, square (a cell is two pixels tall), as tall
         # as the rows between the header and the hints, if there's room for
@@ -178,10 +189,10 @@ class Media(Panel):
             x = self.text(x0, y, a, GREY)
             self.bar(x + 1, y, bw, pos / d["length"], BRIGHT if playing else DIM)
             self.text(x + 2 + bw, y, b, DIM)
-        self.hints("space play/pause  h prev  l next")
+        self.hints(HINTS)
 
     def call(self, method):
-        if self.data:
+        if self.data and "name" in self.data:
             self.bus.call_sync(self.data["name"], "/org/mpris/MediaPlayer2", PLAYER, method,
                                None, None, 0, 1000, None)
 
@@ -190,6 +201,12 @@ class Media(Panel):
                   "h": "Previous", "b": "Previous"}.get(ch)
         if method:
             self.later(self.call, method)
+        elif ch in ("j", "k") and self.data and self.data["players"]:
+            names = self.data["players"]
+            cur = self.data.get("name")
+            i = names.index(cur) if cur in names else -1
+            self.pin = names[(i + (1 if ch == "j" else -1)) % len(names)]
+            self.poke()
 
 
 if __name__ == "__main__":
