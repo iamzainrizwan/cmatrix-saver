@@ -19,6 +19,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scenes"))
 from _scene import Scene, main, mix  # noqa: E402,F401
+import _kgp  # noqa: E402
 
 BRIGHT, RED, DARK, DEEP = "#ff4444", "#cc2222", "#882222", "#551515"
 WHITE, GREY, DIM, FAINT = "#e0e0e0", "#999999", "#666666", "#333333"
@@ -159,14 +160,9 @@ FACE = "BlexMono Nerd Font Mono SemiBold"
 _shapes = {}
 
 
-def smooth_shape(s, cols, rows, face=None):
-    """(columns, rows, coverage rows 0-15, x where each character starts)
-    for s fitted into cols x rows cells; None without cairo / pango or room."""
-    key = (s, cols, rows, face)
-    if key in _shapes:
-        return _shapes[key]
-    if cols < 4 or rows < 3:
-        return None
+def _layout_fn(face):
+    """layout(cr, text, size): a pango layout of text in face (unhinted,
+    tabular digits); None without cairo / pango."""
     try:
         import cairo, gi
         gi.require_version("Pango", "1.0")
@@ -174,9 +170,8 @@ def smooth_shape(s, cols, rows, face=None):
         from gi.repository import Pango, PangoCairo
     except (ImportError, ValueError):
         return None
-    pw, ph = cols, rows * 2
 
-    def layout(cr, text, size):
+    def layout(cr, text, size, colours=()):
         lay = PangoCairo.create_layout(cr)
         # unhinted, unrounded: the size scales smoothly and measures true
         ctx = lay.get_context()
@@ -191,22 +186,100 @@ def smooth_shape(s, cols, rows, face=None):
         lay.set_font_description(desc)
         attrs = Pango.AttrList()
         attrs.insert(Pango.attr_font_features_new("tnum"))  # digits all one width
+        for start, end, hexc in colours:  # (byte start, byte end, "#rrggbb")
+            r, g, b = (int(hexc[i:i + 2], 16) * 257 for i in (1, 3, 5))
+            a = Pango.attr_foreground_new(r, g, b)
+            a.start_index, a.end_index = start, end
+            attrs.insert(a)
         lay.set_attributes(attrs)
         lay.set_text(text, -1)
         return lay
+    layout.mods = (None, cairo, PangoCairo, Pango)
+    return layout
 
-    # sized and placed by the same string with 8 for every digit, so the
-    # digits don't wobble as they change
+
+def fit_size(layout, cairo, s, pw, ph):
+    """(size, ink) for s as big as fits pw x ph pixels, sized by the same
+    string with 8 for every digit so the digits don't wobble as they change."""
     ref = "".join("8" if c.isdigit() else c for c in s)
     probe = cairo.Context(cairo.ImageSurface(cairo.FORMAT_A8, 1, 1))
     ink = layout(probe, ref, 100).get_pixel_extents()[0]
     if ink.width <= 0 or ink.height <= 0:
-        return None
+        return None, None
     size = 100 * min(pw / ink.width, ph / ink.height)
     ink = layout(probe, ref, size).get_pixel_extents()[0]
     while (ink.width > pw or ink.height > ph) and size > 4:
         size *= 0.96
         ink = layout(probe, ref, size).get_pixel_extents()[0]
+    return size, ink
+
+
+_pngs = {}
+
+
+def font_png(s, cols, rows, face, fg, scramble=None, cell=(10.0, 21.0)):
+    """(columns, rows, png) of s in face, as big as fits cols x rows cells,
+    at the cells' full pixel size, for kitty's graphics protocol. scramble:
+    per character, a random dim glyph in its place (the decrypt)."""
+    import io, random
+    key = (s, cols, rows, face, fg, tuple(scramble or ()), cell)
+    if key in _pngs and not any(scramble or ()):
+        return _pngs[key]
+    layout = _layout_fn(face)
+    if not layout or cols < 2 or rows < 1:
+        return None
+    cairo = layout.mods[1]
+    PangoCairo = layout.mods[2]
+    cw, chh = cell
+    size, ink = fit_size(layout, cairo, s, cols * cw, rows * chh)
+    if not size:
+        return None
+    ucols = min(cols, int(-(-(ink.width + 2) // cw)))
+    urows = min(rows, int(-(-(ink.height + 2) // chh)))
+    W, H = max(round(ucols * cw), 1), max(round(urows * chh), 1)
+    text, colours = s, []
+    if scramble and any(scramble):
+        chars = [random.choice(GLYPHS) if i < len(scramble) and scramble[i] and c != ":" else c
+                 for i, c in enumerate(s)]
+        text = "".join(chars)
+        at = 0
+        for i, c in enumerate(chars):
+            n = len(c.encode())
+            if i < len(scramble) and scramble[i]:
+                colours.append((at, at + n, DIM))
+            at += n
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
+    cr = cairo.Context(surf)
+    r, g, b = (int(fg[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    cr.set_source_rgb(r, g, b)
+    lay = layout(cr, text, size, colours)
+    cr.move_to((W - ink.width) / 2 - ink.x, (H - ink.height) / 2 - ink.y)
+    PangoCairo.show_layout(cr, lay)
+    buf = io.BytesIO()
+    surf.write_to_png(buf)
+    if len(_pngs) > 32:
+        _pngs.clear()
+    _pngs[key] = got = (ucols, urows, buf.getvalue())
+    return got
+
+
+def smooth_shape(s, cols, rows, face=None):
+    """(columns, rows, coverage rows 0-15, x where each character starts)
+    for s fitted into cols x rows cells; None without cairo / pango or room."""
+    key = (s, cols, rows, face)
+    if key in _shapes:
+        return _shapes[key]
+    if cols < 4 or rows < 3:
+        return None
+    pw, ph = cols, rows * 2
+    layout = _layout_fn(face)
+    if not layout:
+        return None
+    _, cairo, PangoCairo, Pango = layout.mods
+
+    size, ink = fit_size(layout, cairo, s, pw, ph)
+    if not size:
+        return None
     cw, chp = min(ink.width + 1, pw), min(ink.height + 1, ph)
     ch = (chp + 1) // 2
     surf = cairo.ImageSurface(cairo.FORMAT_A8, cw, ch * 2)
@@ -240,6 +313,8 @@ class Panel(Scene):
         self._painted = 0.0
         # the smooth digits' font: this panel's `font` in desk.toml, else FACE
         self.face = config(os.path.basename(sys.argv[0])).get("font")
+        self.graphics = _kgp.supported()
+        self._sent = {}  # image slot -> what was last sent to kitty for it
 
     # -- for panels ---------------------------------------------------------
 
@@ -320,6 +395,26 @@ class Panel(Scene):
                         self.put(x + px * 2 + 1, y + ty, ch, fg)
             x += len(rows[0]) * 2 + 2
 
+    def image(self, slot, key, make, x, y):
+        """An image (kitty's graphics protocol) at (x, y): make() gives
+        (cols, rows, png) and runs only when key changes; the cells are
+        placed on every draw. Returns (cols, rows), or None."""
+        got = self._sent.get(slot)
+        if not got or got[0] != key:
+            made = make()
+            if not made:
+                return None
+            cols, rows, png = made
+            iid = _kgp.new_id(slot)
+            _kgp.show(iid, png, cols, rows)
+            self._sent[slot] = got = (key, iid, cols, rows)
+        _, iid, cols, rows = got
+        fg = _kgp.colour(iid)
+        for r in range(rows):
+            for c in range(cols):
+                self.put(x + c, y + r, _kgp.cell(r, c), fg)
+        return cols, rows
+
     def smooth(self, x, y, s, cols, rows, fg=RED, scramble=None):
         """s from FACE at (x, y), as big as fits cols x rows; returns its
         (columns, rows) on screen."""
@@ -348,6 +443,20 @@ class Panel(Scene):
         it (a label), digits and label centred together: smooth FACE
         digits, else FONT blocks, else half blocks, else plain text.
         Returns the first row under the digits."""
+        if self.graphics and room - below >= 2:
+            cols, rows = self.w - 4, room - below
+            cell = _kgp.cell_px()
+            sc = tuple(scramble or ())
+            made = font_png(s, cols, rows, self.face, fg, scramble, cell)
+            if made:
+                cw, ch = made[0], made[1]
+                top = max((room - ch - below) // 2, 0)
+                x0 = (self.w - cw) // 2
+                # a scrambled frame is new every time; the rest only on change
+                key = (s, cols, rows, self.face, fg, sc, cell, time.monotonic() if any(sc) else 0)
+                self.image(0, key, lambda: made, x0, top)
+                self.digit_box = (x0, cw)
+                return top + ch
         shape = smooth_shape(s, self.w - 4, room - below, self.face) if room - below >= 3 else None
         if shape:
             cw, ch = shape[0], shape[1]

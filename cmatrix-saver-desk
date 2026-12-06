@@ -317,7 +317,7 @@ def build():
         ("-s", "escape-time", "0"), ("-s", "focus-events", "on"),
         ("-s", "default-terminal", "xterm-256color"), ("-as", "terminal-overrides", ",xterm-256color:RGB"),
         ("-g", "prefix", "None"), ("-g", "mouse", "on"), ("-g", "status", "off"),
-        ("-g", "allow-rename", "off"), ("-g", "window-style", "bg=#000000"),
+        ("-g", "allow-rename", "off"), ("-g", "allow-passthrough", "on"), ("-g", "window-style", "bg=#000000"),
         ("-g", "popup-style", "bg=#000000"), ("-g", "@focused", "0"),
         ("-g", "pane-border-lines", "single"), ("-g", "pane-border-indicators", "off"),
         ("-g", "pane-border-status", "top"),

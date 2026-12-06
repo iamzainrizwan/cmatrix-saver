@@ -17,6 +17,7 @@ import gi  # noqa: E402
 gi.require_version("Gio", "2.0")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gio, GLib, GdkPixbuf  # noqa: E402
+import _kgp  # noqa: E402
 
 PLAYER = "org.mpris.MediaPlayer2.Player"
 
@@ -55,6 +56,25 @@ class Media(Panel):
             except Exception:
                 self.art[url] = None
         return self.art[url]
+
+    def cover_png(self, url, cols, rows, cw, ch):
+        """(cols, rows, png) of the cover filling cols x rows cells."""
+        pix = self.art.get(url)
+        if not pix:
+            return None
+        side = round(min(cols * cw, rows * ch))
+        pix = pix.scale_simple(side, side, GdkPixbuf.InterpType.HYPER)
+        if self.art_mode == "red":  # brightness mapped onto black..BRIGHT
+            n, stride, data = pix.get_n_channels(), pix.get_rowstride(), bytearray(pix.get_pixels())
+            tint = [int(BRIGHT[i:i + 2], 16) for i in (1, 3, 5)]
+            for y in range(side):
+                for i in range(y * stride, y * stride + side * n, n):
+                    lum = (299 * data[i] + 587 * data[i + 1] + 114 * data[i + 2]) // 1000
+                    data[i:i + 3] = bytes(c * lum // 255 for c in tint)
+            pix = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(data)), GdkPixbuf.Colorspace.RGB,
+                                                  pix.get_has_alpha(), 8, side, side, stride)
+        ok, png = pix.save_to_bufferv("png", [], [])
+        return (cols, rows, png) if ok else None
 
     def cover(self, url, cols, rows):
         """[row][col] (top, bottom) colours of the cover scaled to cols x rows."""
@@ -125,6 +145,15 @@ class Media(Panel):
         # the words beside it
         x0, rows = 1, min(self.h - 3, (self.w - 19) // 2)
         cells = None
+        if d.get("art") and rows >= 3 and self.art.get(d["art"]) and self.graphics:
+            # kitty: the cover itself, at full resolution, square in pixels
+            cw, ch = _kgp.cell_px()
+            cols = max(round(rows * ch / cw), 1)
+            top = 1 + (self.h - 3 - rows) // 2
+            key = (d["art"], cols, rows, self.art_mode)
+            if self.image(1, key, lambda: self.cover_png(d["art"], cols, rows, cw, ch), 1, top):
+                x0 = cols + 3
+                rows = 0
         if d.get("art") and rows >= 3:
             cells = self.cover(d["art"], 2 * rows, rows)
         if cells:

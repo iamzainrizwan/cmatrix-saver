@@ -243,7 +243,7 @@ ambient scene as speed keys any more.
 | `countdown` | a countdown tied to the block it started in, with a line under it that shrinks as it runs down; at zero it flashes and offers to tick that block. `w` swaps it for a stopwatch (the line sweeps each minute) | `s` start/pause, `w` countdown/stopwatch, `t` label (tmux's prompt), `+`/`-` 5 min, `>`/`<` 1 min, `b` to the block's end, `r` reset, `y`/`n` at zero |
 | `media` | what's playing (MPRIS): album cover (`art = "colour"`, `"red"` or `"off"` in `[panels.media]`), title, artist and album, with a progress bar | `space` play/pause, `h`/`l` previous/next |
 | `ambient` | a saver scene in a tile | the scene's (`1`-`9`, `c`) |
-| `clock` | a big clock in a real font (`font` in `[panels.clock]`), drawn antialiased in half blocks; each new minute decrypts in | |
+| `clock` | a big clock in a real font (`font` in `[panels.clock]`); each new minute decrypts in | |
 | `calendar` | today's events (the calendar source's reader) | |
 | `deadlines` | OAs, interviews (`helm due`) and uni deadlines, soonest first | |
 | `uni` | this teaching week's loop steps per module | |
@@ -291,6 +291,11 @@ repos = ["~/repos/*", "~/vault", "~/rice", "~/uni-git"]
 # ... 3-0, c, d, a and v as above
 # g = ["calendar", "cava"]  # a list shows / hides them together
 ```
+
+In kitty, the clock and countdown digits and the album cover are images at
+full resolution (kitty's graphics protocol through tmux's passthrough, placed
+with its Unicode placeholders; `panels/_kgp.py`). Elsewhere, or with
+`CMATRIX_SAVER_GRAPHICS=0`, they're drawn in half blocks.
 
 A panel is any executable in `~/.config/cmatrix-saver/panels/` (or `panels/`
 here). It draws into its tmux pane and reads keys from it;
