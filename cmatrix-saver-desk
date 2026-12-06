@@ -32,7 +32,7 @@
 # move between panels, the [keys] keys show and hide them, esc hands focus
 # back, M moves the desk to the next monitor, ? lists the keys; everything
 # else goes to the panel.
-import json, os, shutil, subprocess, sys, tomllib
+import json, os, shutil, subprocess, sys, time, tomllib
 
 SELF = os.path.realpath(__file__)
 CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "cmatrix-saver")
@@ -278,7 +278,26 @@ def toggle(key):
     arrange()
 
 
-HELP = [("tab  s-tab", "next / previous panel"), ("esc", "hand focus back"),
+def jump(key):
+    """Focus the key's panel, showing it first if it's hidden; again
+    steps through the key's panels when it has more than one."""
+    names = keys().get(key)
+    if not names:
+        return
+    gone = hidden()
+    if gone & set(names):
+        save_hidden(gone - set(names))
+        arrange()
+    have = panes()
+    pids = [have[n][0] for n in names if n in have and have[n][1]]
+    if not pids:
+        return
+    cur = tmux("display", "-p", "-t", MAIN, "#{pane_id}").strip()
+    tmux("select-pane", "-t", pids[(pids.index(cur) + 1) % len(pids)] if cur in pids else pids[0])
+
+
+HELP = [("tab  s-tab", "next / previous panel"), ("\\ key", "jump to that key's panel (shows it if hidden)"),
+        ("esc", "hand focus back"),
         ("M", "move to the next monitor"), ("?", "this list"),
         ("", ""), ("now", "j/k pick  x tick"), ("countdown", "s start  w stopwatch  t label  +/-  b block  r reset"),
         ("media", "space  h prev  l next"), ("leetcode", "o open next")]
@@ -302,6 +321,24 @@ def help_():
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
+BORDER = {"@bd": "#222222", "@tk": "#ff4444", "@tt": "#882222"}  # border, title key, title
+T0 = time.time()
+
+
+def intro():
+    """Fade the borders and titles up from black, a beat before the panels'
+    sweep starts."""
+    time.sleep(max(T0 - time.time(), 0))
+    steps = 12
+    for i in range(1, steps + 1):
+        t = i / steps
+        for opt, final in BORDER.items():
+            rgb = [round(int(final[k:k + 2], 16) * t) for k in (1, 3, 5)]
+            tmux("set", "-g", opt, "#%02x%02x%02x" % tuple(rgb), check=False)
+        tmux("refresh-client", "-S", check=False)
+        time.sleep(0.04)
+
+
 def build():
     names = leaves(tree())
     keyof = {n: k for k, ns in reversed(list(keys().items())) for n in ns}
@@ -321,12 +358,14 @@ def build():
         ("-g", "popup-style", "bg=#000000"), ("-g", "@focused", "0"),
         ("-g", "pane-border-lines", "single"), ("-g", "pane-border-indicators", "off"),
         ("-g", "pane-border-status", "top"),
-        ("-g", "pane-border-style", "fg=#222222,bg=#000000"),
-        ("-g", "pane-active-border-style", "#{?@focused,fg=" + border_red + ",fg=#222222},bg=#000000"),
+        # the grey and reds start black: `intro` brings them up as the desk opens
+        *(("-g", opt, "#000000") for opt in BORDER),
+        ("-g", "pane-border-style", "fg=#{@bd},bg=#000000"),
+        ("-g", "pane-active-border-style", "#{?@focused,fg=" + border_red + ",fg=#{@bd}},bg=#000000"),
         # the title, after its toggle key in superscript like btop's
         ("-g", "pane-border-format",
          "#{?#{&&:#{pane_active},#{@focused}},#[fg=#000000 bg=#cc2222 bold] #{@key}#{pane_title} ,"
-         "#[fg=#ff4444] #{@key}#[fg=#882222]#{pane_title} }"),
+         "#[fg=#{@tk}] #{@key}#[fg=#{@tt}]#{pane_title} }"),
     ]
     for scope, name, value in opts:
         tmux("set", scope, name, value)
@@ -344,8 +383,12 @@ def build():
         "?": ["display-popup", "-E", "-w", "60", "-h", str(len(HELP) + len(keys()) + 6), "-b", "single",
               "-S", "fg=#444444", "-s", "bg=#000000,fg=#e0e0e0", f"{me} help"],
     }
+    # \ then a toggle key jumps to that panel instead (any other key cancels)
+    binds["\\"] = ["switch-client", "-T", "jump", "\\;",
+                    "display-message", "-d", "1500", "jump to: press a panel's key"]
     for key in keys():
         binds[key] = ["run-shell", "-b", f"{me} toggle {quote(key)}"]
+        tmux("bind", "-T", "jump", key, "run-shell", "-b", f"{me} jump {quote(key)}")
     for key, cmd in binds.items():
         tmux("bind", "-n", key, *cmd)
     # one placeholder pane per panel, each split off the biggest so far
@@ -356,6 +399,9 @@ def build():
         direction = "-h" if best[0] > 2.5 * best[1] else "-v"
         tmux("split-window", "-d", direction, "-t", f"%{best[2]}", "sleep infinity")
     ids = pane_ids()
+    # panels started from here on decrypt in (_panel.py's intro); one that
+    # restarts later finds this too old and just draws
+    tmux("set-environment", "-g", "CMATRIX_DESK_T0", "%.3f" % T0)
     tmux("select-layout", "-t", MAIN, layout_string(400, 150, [i.lstrip("%") for i in ids], tree()))
     # select-layout fills cells in pane order, so the nth pane is the nth panel
     for pid, name in zip(pane_ids(), names):
@@ -375,10 +421,15 @@ if __name__ == "__main__":
         relayout()
     elif arg == "toggle":
         toggle(sys.argv[2])
+    elif arg == "jump":
+        jump(sys.argv[2])
     elif arg == "panels":
         print("\n".join(panels()))
     elif arg == "help":
         help_()
+    elif arg == "intro":  # T0: when to start, from build()
+        T0 = float(sys.argv[2])
+        intro()
     elif arg == "layout":  # debugging: the layout string for W H
         print(layout_string(int(sys.argv[2]), int(sys.argv[3]), range(len(leaves(shown())))))
     else:
@@ -389,6 +440,8 @@ if __name__ == "__main__":
         if os.environ.get("KITTY_LISTEN_ON"):
             subprocess.run([os.environ.get("KITTEN", "kitten"), "@", "set-background-opacity", "1"],
                            capture_output=True)
+        subprocess.Popen([SELF, "intro", "%.3f" % (T0 + 0.25)], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         # exit-unattached only now: set before a client is on, it would end
         # the server at once. It tears the panels down when kitty closes.
         os.execvp("tmux", ["tmux", "-u", "-L", SERVER, "attach", "-t", "desk", ";",

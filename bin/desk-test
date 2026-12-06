@@ -7,6 +7,7 @@
 #                          its panels have data), focus.txt (who had the
 #                          keyboard at each step), fade.txt (window opacity
 #                          over time: desk in, desk out, saver out), shell.log
+#   FRAMES=40 bin/desk-test → only the opening: frame-NN.png every 0.1 s
 #
 # It loads the redline extension from ~/repos/redline (REDLINE=dir to point
 # elsewhere) for the desk's focus handling, opens a GTK window to stand in
@@ -186,6 +187,10 @@ sleep 4
 GDK_BACKEND=wayland NO_AT_BRIDGE=1 python3 -I $T/window.py &
 step 2 focus-before-desk
 $REPO/cmatrix-saver desk 0
+if [[ -n "${FRAMES:-}" ]]; then  # the opening, a frame every 0.1 s
+  for i in \$(seq -w 1 $FRAMES); do step 0.1 frame-\$i; done
+  sleep 1; kill \$shell 2>/dev/null; sleep 1; kill -9 \$shell 2>/dev/null || true; exit
+fi
 step 1 focus-desk-open
 step 9 desk
 step 0.5 focus-desk-settled

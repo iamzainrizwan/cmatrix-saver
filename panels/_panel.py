@@ -12,7 +12,14 @@
 #   on_key(ch)  a key (arrows arrive as h/j/k/l)
 #
 # The screen buffer, colour handling and diffed output are _scene.Scene's.
-import json, os, select, shutil, subprocess, sys, threading, time, tomllib
+#
+# When the desk opens (CMATRIX_DESK_T0, set by cmatrix-saver-desk), each
+# panel's cells decrypt in: a sweep from the desk's top left to its bottom
+# right, every non-blank cell flickering through scrambled glyphs before
+# it settles. A panel whose first fetch is still out when the sweep passes
+# decrypts as soon as it's back (up to INTRO_WAIT), so it doesn't sweep in
+# half-empty.
+import json, os, random, select, shutil, subprocess, sys, threading, time, tomllib
 import unicodedata
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -30,6 +37,10 @@ RUN = os.environ.get("CMATRIX_SAVER_RUN") or "%s/cmatrix-saver-%d" % (
     os.environ.get("XDG_RUNTIME_DIR", "/tmp"), os.getuid())
 CONF = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
                     "cmatrix-saver", "desk.toml")
+INTRO_LEAD = 0.5   # seconds from the desk's start to the sweep's
+INTRO_SWEEP = 1.1  # seconds the sweep takes to cross the desk
+INTRO_FLICKER = 0.3  # seconds a cell scrambles before it settles
+INTRO_WAIT = 1.2   # longest a panel holds back for its first fetch
 ARROWS = {"\033[A": "k", "\033[B": "j", "\033[C": "l", "\033[D": "h"}
 
 
@@ -315,6 +326,58 @@ class Panel(Scene):
         self.face = config(os.path.basename(sys.argv[0])).get("font")
         self.graphics = _kgp.supported()
         self._sent = {}  # image slot -> what was last sent to kitty for it
+        self._intro = self._intro_setup()
+
+    def _intro_setup(self):
+        """(start, pane x, pane y, desk w, desk h) for the opening sweep, or
+        None once it's over (or outside the desk, or a panel restarted)."""
+        try:
+            t0 = float(os.environ["CMATRIX_DESK_T0"])
+        except (KeyError, ValueError):
+            return None
+        if time.time() > t0 + INTRO_LEAD + INTRO_SWEEP + INTRO_WAIT + 1:
+            return None
+        try:
+            got = subprocess.run(["tmux", "display", "-p", "-t", os.environ.get("TMUX_PANE", ""),
+                                  "#{pane_left} #{pane_top} #{window_width} #{window_height}"],
+                                 capture_output=True, text=True, timeout=1).stdout.split()
+            x, y, w, h = map(int, got)
+        except Exception:
+            x, y, w, h = 0, 0, self.w, self.h
+        rnd = random.Random(os.getpid())
+        return {"start": t0 + INTRO_LEAD, "x": x, "y": y, "w": max(w, 1), "h": max(h, 1),
+                "jitter": [[rnd.random() for _ in range(400)] for _ in range(150)]}
+
+    def _intro_mask(self):
+        """Hold back, or scramble, the cells the opening sweep hasn't reached."""
+        it = self._intro
+        now = time.time()
+        ready = self.fetched_at or self.error
+        if ready and "ready" not in it:
+            it["ready"] = now
+        held = min(it.get("ready", float("inf")), it["start"] + INTRO_WAIT)
+        done = True
+        for y in range(self.h):
+            row, jit = self.cells[y], it["jitter"][(it["y"] + y) % 150]
+            for x in range(self.w):
+                ax, ay = it["x"] + x, it["y"] + y
+                d = (ax / it["w"] + ay / it["h"]) / 2
+                j = jit[ax % 400]
+                at = max(it["start"] + d * INTRO_SWEEP, held) + j * 0.25
+                if now >= at:
+                    continue
+                done = False
+                ch, fg, bg = row[x]
+                if ch == " " and bg is None:
+                    continue
+                left = at - now
+                if left > INTRO_FLICKER:
+                    row[x] = (" ", None, bg and BLACK)
+                else:
+                    row[x] = (random.choice(GLYPHS), mix(BRIGHT, DEEP, left / INTRO_FLICKER), bg and BLACK)
+        if done:
+            self._intro = None
+            self.repaint()
 
     # -- for panels ---------------------------------------------------------
 
@@ -545,9 +608,13 @@ class Panel(Scene):
             except Exception as e:  # a panel bug shows, rather than killing the pane
                 self.clear()
                 self.message(fit(f"draw: {e}", self.w - 2), RED)
+            if self._intro:
+                self._intro_mask()
             self.flush()
             # wake on the TICK boundary so clocks change on the second
             wait = self.TICK - (time.time() % self.TICK) if self.TICK >= 1 else self.TICK
+            if self._intro:
+                wait = min(wait, 0.04)
             r, _, _ = select.select([sys.stdin, self._wake_r], [], [], wait)
             if self._wake_r in r:
                 os.read(self._wake_r, 64)

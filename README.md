@@ -206,7 +206,9 @@ It reads the calendars ticked in GNOME Calendar's list. To narrow that, set
 
 `cmatrix-saver desk` opens the **desk**: a fullscreen kitty that stays up on
 one monitor while you work, holding a grid of panels in the saver's reds. It
-fades in and out, and it never takes the keyboard by itself. It works as one
+fades in and out, and it never takes the keyboard by itself. As it opens, the
+borders come up out of black and the panels decrypt in, a sweep of scrambled
+glyphs from the top left to the bottom right. It works as one
 key to open or close it and one to focus it:
 
 ```sh
@@ -224,7 +226,8 @@ windows. When the idle saver comes up it covers the desk's monitor too, and
 the desk is back when it closes.
 
 While the desk has the keyboard: `tab` / `shift-tab` move between panels (the
-active one's title lights up), `esc` hands the keyboard back, `M` moves it to
+active one's title lights up), `\` then a panel's key (below) jumps straight
+to that panel, showing it first if it's hidden, `esc` hands the keyboard back, `M` moves it to
 the next monitor and `?` lists the keys. Other keys go to the panel.
 
 Like btop, keys show and hide panels, and each title starts with its key
@@ -302,7 +305,8 @@ here). It draws into its tmux pane and reads keys from it;
 `panels/_panel.py` does the drawing, the timing and the data fetching in the
 background, for Python ones. `bin/desk-test` runs the desk in a throwaway
 headless GNOME Shell and writes a screenshot, the focus at each step and the
-fade timings.
+fade timings; `FRAMES=40 bin/desk-test` captures just the opening, a frame
+every 0.1 s.
 
 ## Scenes
 
